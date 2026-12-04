@@ -70,6 +70,7 @@ import {
   Receipt,
   Shield,
   TrendingUp,
+  Package,
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -104,6 +105,7 @@ import {
   HouseholdCategory,
   DEFAULT_HOUSEHOLD_EXPENSES,
   ProjectedRevenueItem,
+  PackageRouteEntry,
   computeProjectedRevenueBalance,
   computeProjectedNetSummary,
   ExpenseRecurrenceType,
@@ -125,11 +127,13 @@ import {
   runWorkManagerCloudSync,
   uploadLocalDataToCloud,
   downloadCloudDataToLocal,
+  restoreCloudDataToLocal,
   exportCloudBackupCode,
   importCloudBackupCode,
   clearRemoteCloudData,
   isLegacyDemoEntry,
   isLegacyDemoExpense,
+  DEFAULT_PACKAGE_COMPANY_PRESETS,
 } from './services/supabaseSync';
 import {
   evaluateShiftWorthiness,
@@ -147,7 +151,7 @@ import {
 } from './components/ControleTurnoModal';
 import { RelatorioMeiModal } from './components/RelatorioMeiModal';
 import { MetaReversaModal } from './components/MetaReversaModal';
-import { InvestimentosScreen } from './components/InvestimentosScreen';
+import { PacotesScreen, PackageRouteModal } from './components/PacotesScreen';
 import { QuickCalculatorModal } from './components/QuickCalculatorModal';
 import { AdjustBalanceModal } from './components/AdjustBalanceModal';
 import {
@@ -159,7 +163,6 @@ import {
   sendNativeNotification,
   type NotificationPermissionState,
 } from './services/nativeNotifications';
-import { useInvestmentWatcher } from './hooks/useInvestmentWatcher';
 import {
   startSpeechRecognition,
   isSpeechRecognitionSupported,
@@ -384,25 +387,6 @@ function getStorageKeyForUser(user: UserProfile | null): string {
   return 'copilotrider_room_guest_v3';
 }
 
-const ADMIN_EMAILS = new Set([
-  'swamijunior346.sj@gmail.com',
-  'junior2026izi@gmail.com',
-  'parceirosizi@gmail.com',
-  'admin@mochilinha.com',
-  'admin@gmail.com',
-]);
-
-function isUserAdmin(user: UserProfile | null): boolean {
-  if (!user || user.isGuest) return false;
-  if ((user as any).isAdmin === true || (user as any).is_admin === true) return true;
-  const emailClean = (user.email || '').trim().toLowerCase();
-  if (!emailClean) return false;
-  if (ADMIN_EMAILS.has(emailClean)) return true;
-  if (emailClean.startsWith('admin@') || emailClean.includes('.admin@')) return true;
-  if (user.id === 'usr_1793065121511') return true;
-  return false;
-}
-
 function createCleanDatabaseState(bikeModelName?: string): LocalRoomDatabaseState {
   const cleanBike = (bikeModelName || '').trim() || DEFAULT_FUEL_CONFIG.bikeModelName;
   return {
@@ -426,6 +410,8 @@ function createCleanDatabaseState(bikeModelName?: string): LocalRoomDatabaseStat
     bikeExpenses: DEFAULT_BIKE_EXPENSES.map(item => ({ ...item })),
     householdExpenses: DEFAULT_HOUSEHOLD_EXPENSES.map(item => ({ ...item })),
     projectedRevenues: [],
+    packageRoutes: [],
+    packageCompanyPresets: [...DEFAULT_PACKAGE_COMPANY_PRESETS],
     customApps: [],
     customCategories: [],
     customIcons: [],
@@ -440,6 +426,7 @@ function createCleanDatabaseState(bikeModelName?: string): LocalRoomDatabaseStat
     deletedBikeExpenseIds: [],
     deletedHouseholdExpenseIds: [],
     deletedProjectedRevenueIds: [],
+    deletedPackageRouteIds: [],
   };
 }
 
@@ -479,6 +466,15 @@ function loadDatabaseForUser(user: UserProfile | null): LocalRoomDatabaseState {
       const projectedList: ProjectedRevenueItem[] = Array.isArray(parsed.projectedRevenues)
         ? parsed.projectedRevenues.filter(
             (p: ProjectedRevenueItem) => p && !deletedProjectedSet.has(String(p.id))
+          )
+        : [];
+      const deletedPackageIds: string[] = Array.isArray(parsed.deletedPackageRouteIds)
+        ? parsed.deletedPackageRouteIds.map(String)
+        : [];
+      const deletedPackageSet = new Set(deletedPackageIds);
+      const packageRoutesList: PackageRouteEntry[] = Array.isArray(parsed.packageRoutes)
+        ? parsed.packageRoutes.filter(
+            (r: PackageRouteEntry) => r && !deletedPackageSet.has(String(r.id))
           )
         : [];
 
@@ -579,6 +575,13 @@ function loadDatabaseForUser(user: UserProfile | null): LocalRoomDatabaseState {
         bikeExpenses: bikeExpensesList,
         householdExpenses: houseExpenses,
         projectedRevenues: projectedList,
+        packageRoutes: packageRoutesList,
+        packageCompanyPresets:
+          Array.isArray(parsed.packageCompanyPresets) && parsed.packageCompanyPresets.length > 0
+            ? parsed.packageCompanyPresets
+                .map((item: unknown) => (typeof item === 'string' ? item.trim() : ''))
+                .filter(Boolean)
+            : [...DEFAULT_PACKAGE_COMPANY_PRESETS],
         customApps: Array.isArray(parsed.customApps) ? parsed.customApps : [],
         customCategories: Array.isArray(parsed.customCategories) ? parsed.customCategories : [],
         customIcons: Array.isArray(parsed.customIcons) ? parsed.customIcons : [],
@@ -595,6 +598,7 @@ function loadDatabaseForUser(user: UserProfile | null): LocalRoomDatabaseState {
         deletedProjectedRevenueIds: Array.isArray(parsed.deletedProjectedRevenueIds)
           ? parsed.deletedProjectedRevenueIds.map(String)
           : [],
+        deletedPackageRouteIds: deletedPackageIds,
         lastSyncedAt: parsed.lastSyncedAt,
       };
     }
@@ -1376,7 +1380,7 @@ function fmtCurrencyExact(v: number): string {
   return 'R$ ' + (v || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 }
 
-type NavTab = 'dashboard' | 'maintenance' | 'billing' | 'investments' | 'history' | 'progress' | 'settings';
+type NavTab = 'dashboard' | 'maintenance' | 'billing' | 'packages' | 'history' | 'progress' | 'settings';
 
 export default function App() {
   // Theme State (Dark Mode / Light Mode)
@@ -1692,6 +1696,48 @@ export default function App() {
         } else {
           setSyncFeedbackBanner(
             `⚠️ Nenhum backup encontrado na nuvem para ${currentUser.email} ainda. No aparelho onde seus dados estão cadastrados, clique em "Enviar Dados para a Nuvem" ou use o Código de Transferência abaixo.`
+          );
+        }
+      }
+    },
+    [currentUser, dbState]
+  );
+
+  // BOTÃO 3: RESTAURAR DADOS DA NUVEM E SINCRONIZAR (Recuperação explícita a partir do banco de dados)
+  const handleRestoreFromCloud = useCallback(
+    async (showFeedback = true) => {
+      if (!currentUser || !currentUser.email || currentUser.isGuest) {
+        if (showFeedback) {
+          setSyncFeedbackBanner('⚠️ Entre com seu e-mail cadastrado para restaurar os dados salvos na nuvem.');
+        }
+        return;
+      }
+      setIsSyncing(true);
+      setSyncActionType('download');
+      if (showFeedback) {
+        setSyncFeedbackBanner('Conectando ao banco de dados da nuvem para restaurar e sincronizar seus registros...');
+      }
+
+      const res = await restoreCloudDataToLocal(dbState, currentUser.email);
+
+      setDbState(res.mergedState);
+      localStorage.setItem(getStorageKeyForUser(currentUser), JSON.stringify(res.mergedState));
+      setIsSyncing(false);
+      setSyncActionType(null);
+      setLastSyncTime(res.timestamp);
+      setWorkManagerStatus(res.status);
+      if (res.success) {
+        setPendingSyncCount(0);
+      }
+
+      if (showFeedback) {
+        if (res.foundRemoteData) {
+          setSyncFeedbackBanner(
+            `✅ Dados restaurados e sincronizados da nuvem às ${res.timestamp}! (${res.stats.entries} corridas, ${res.stats.expenses} gastos, ${res.stats.totalKm.toLocaleString('pt-BR')} km totais e ${res.stats.maintCards} manutenções recuperados)`
+          );
+        } else {
+          setSyncFeedbackBanner(
+            `⚠️ Nenhum backup encontrado no banco de dados da nuvem para ${currentUser.email}.`
           );
         }
       }
@@ -2375,7 +2421,7 @@ export default function App() {
     void initNativeNotifications();
     void getNotificationPermission().then(setNotifPermission);
     onNotificationTap(target => {
-      if (target === 'maintenance' || target === 'investments' || target === 'dashboard') {
+      if (target === 'maintenance' || target === 'packages' || target === 'dashboard') {
         setShowAuthScreen(false);
         setActiveTab(target);
       }
@@ -2395,13 +2441,6 @@ export default function App() {
       }
     })();
   }, [showAuthScreen, currentUser]);
-
-  // Monitora depósitos e resgates de investimentos e notifica de forma nativa
-  useInvestmentWatcher({
-    enabled: !showAuthScreen && !!currentUser && !currentUser.isGuest,
-    email: currentUser?.email || '',
-    isAdmin: isUserAdmin(currentUser),
-  });
 
   // Watch maintenance items against totalKm and fire native notification when alertThresholdPct is reached
   useEffect(() => {
@@ -2488,7 +2527,7 @@ export default function App() {
     const ok = await sendNativeNotification({
       tag: 'mochilinha_test',
       title: '🔔 Notificações ativas',
-      body: 'Tudo certo! Você receberá alertas de manutenção e investimentos aqui.',
+      body: 'Tudo certo! Você receberá seus alertas de manutenção da moto aqui.',
       channel: 'maintenance',
       targetTab: 'dashboard',
     });
@@ -3980,8 +4019,115 @@ export default function App() {
     setDeletingProjectedId(null);
   };
 
+  // ================= PACOTES & ROTAS DO DIA HANDLERS =================
+  const handleSavePackageRoute = async (
+    route: PackageRouteEntry,
+    options: { syncToDashboard: boolean; routeKm?: number }
+  ) => {
+    const currentRoutes: PackageRouteEntry[] = Array.isArray(dbState.packageRoutes)
+      ? dbState.packageRoutes
+      : [];
+    const existingRoute = currentRoutes.find(r => r.id === route.id);
+    const prevLinkedId = existingRoute?.linkedEntryId ?? route.linkedEntryId;
+
+    let nextEntries = [...dbState.entries];
+    let nextDeletedEntryIds = [...(dbState.deletedEntryIds || [])];
+    let finalLinkedEntryId: number | undefined = undefined;
+
+    if (options.syncToDashboard) {
+      const appLabel = `${route.routeName} (${route.deliveredPackages} pcts)`;
+      if (prevLinkedId && nextEntries.some(e => e.id === prevLinkedId)) {
+        finalLinkedEntryId = prevLinkedId;
+        nextEntries = nextEntries.map(e =>
+          e.id === prevLinkedId
+            ? {
+                ...e,
+                date: route.date,
+                app: appLabel,
+                revenue: route.totalAmount,
+                km: options.routeKm && options.routeKm > 0 ? options.routeKm : e.km,
+              }
+            : e
+        );
+      } else {
+        finalLinkedEntryId = Date.now();
+        const newEntry: RideEntry = {
+          id: finalLinkedEntryId,
+          date: route.date,
+          app: appLabel,
+          shift: 'integral',
+          km: Math.max(0, Number(options.routeKm) || 0),
+          revenue: route.totalAmount,
+          hours: 1,
+        };
+        nextEntries = [newEntry, ...nextEntries];
+      }
+      nextDeletedEntryIds = nextDeletedEntryIds.filter(id => id !== finalLinkedEntryId);
+    } else if (prevLinkedId) {
+      nextEntries = nextEntries.filter(e => e.id !== prevLinkedId);
+      nextDeletedEntryIds = Array.from(new Set([...nextDeletedEntryIds, prevLinkedId]));
+    }
+
+    const savedRoute: PackageRouteEntry = {
+      ...route,
+      linkedEntryId: finalLinkedEntryId,
+    };
+
+    const exists = currentRoutes.some(r => r.id === savedRoute.id);
+    const updatedRoutes = exists
+      ? currentRoutes.map(r => (r.id === savedRoute.id ? savedRoute : r))
+      : [savedRoute, ...currentRoutes];
+
+    await persistAndEnqueueWorkManager({
+      ...dbState,
+      entries: nextEntries,
+      deletedEntryIds: nextDeletedEntryIds,
+      packageRoutes: updatedRoutes,
+      deletedPackageRouteIds: (dbState.deletedPackageRouteIds || []).filter(
+        id => id !== savedRoute.id
+      ),
+    });
+  };
+
+  const handleDeletePackageRoute = async (routeId: string) => {
+    const currentRoutes: PackageRouteEntry[] = Array.isArray(dbState.packageRoutes)
+      ? dbState.packageRoutes
+      : [];
+    const target = currentRoutes.find(r => r.id === routeId);
+    const updatedRoutes = currentRoutes.filter(r => r.id !== routeId);
+
+    let nextEntries = dbState.entries;
+    let nextDeletedEntryIds = dbState.deletedEntryIds || [];
+    if (target?.linkedEntryId) {
+      nextEntries = dbState.entries.filter(e => e.id !== target.linkedEntryId);
+      nextDeletedEntryIds = Array.from(new Set([...nextDeletedEntryIds, target.linkedEntryId]));
+    }
+
+    const nextDeletedPackageIds = Array.from(
+      new Set([...(dbState.deletedPackageRouteIds || []).map(String), String(routeId)])
+    );
+
+    await persistAndEnqueueWorkManager({
+      ...dbState,
+      entries: nextEntries,
+      deletedEntryIds: nextDeletedEntryIds,
+      packageRoutes: updatedRoutes,
+      deletedPackageRouteIds: nextDeletedPackageIds,
+    });
+  };
+
+  const handleUpdatePackageCompanyPresets = async (nextPresets: string[]) => {
+    const cleaned = Array.from(new Set(nextPresets.map(p => p.trim()).filter(Boolean)));
+    if (cleaned.length === 0) return;
+    await persistAndEnqueueWorkManager({
+      ...dbState,
+      packageCompanyPresets: cleaned,
+    });
+  };
+
   // ================= MENU COCKPIT & ADD / EDIT RIDE OR EXPENSE MODAL STATE =================
   const [showQuickRegisterCockpit, setShowQuickRegisterCockpit] = useState<boolean>(false);
+  const [showPackageRouteModal, setShowPackageRouteModal] = useState<boolean>(false);
   const [isQuickRegisterClosing, setIsQuickRegisterClosing] = useState<boolean>(false);
   const quickRegisterCloseTimerRef = useRef<number | null>(null);
   const [showEntryModal, setShowEntryModal] = useState<boolean>(false);
@@ -8029,7 +8175,7 @@ export default function App() {
             { id: 'dashboard', label: 'Painel' },
             { id: 'maintenance', label: 'Moto' },
             { id: 'billing', label: 'Financeiro' },
-            { id: 'investments', label: 'Investimentos' },
+            { id: 'packages', label: 'Flex' },
             { id: 'history', label: 'Histórico' },
             { id: 'progress', label: 'Progresso' },
           ].map(item => (
@@ -8256,33 +8402,33 @@ export default function App() {
                       </div>
                     </button>
 
-                    {/* 5. Fundo de Investimentos Motoboy */}
+                    {/* 5. Controle Flex · Pacotes & Rotas do Dia */}
                     <button
                       type="button"
                       onClick={() => {
                         setShowCockpitMenu(false);
-                        setActiveTab('investments');
+                        setActiveTab('packages');
                       }}
                       className={`col-span-2 p-3 rounded-xl flex items-center justify-between gap-2.5 transition-all cursor-pointer text-left bg-transparent border ${
                         isDark
-                          ? 'border-emerald-500/40 hover:border-emerald-500/70 hover:bg-emerald-500/5'
-                          : 'border-emerald-300 hover:bg-emerald-50/70'
+                          ? 'border-[#FF6A1A]/40 hover:border-[#FF6A1A]/70 hover:bg-[#FF6A1A]/5'
+                          : 'border-[#FF6A1A]/40 hover:bg-orange-50/70'
                       }`}
                     >
                       <div className="flex items-center gap-2.5">
-                        <div className="w-8 h-8 rounded-lg bg-transparent border border-emerald-500/30 flex items-center justify-center text-emerald-400 shrink-0">
-                          <TrendingUp className="w-4 h-4" />
+                        <div className="w-8 h-8 rounded-lg bg-transparent border border-[#FF6A1A]/30 flex items-center justify-center text-[#FF6A1A] shrink-0">
+                          <Package className="w-4 h-4" />
                         </div>
                         <div>
-                          <div className={`text-xs font-black leading-tight ${isDark ? 'text-emerald-400' : 'text-emerald-700'}`}>
-                            Fundo de Investimentos (Comprar Cotas)
+                          <div className="text-xs font-black leading-tight text-[#FF6A1A]">
+                            Flex · Pacotes & Rotas do Dia
                           </div>
                           <div className={`text-[10px] mt-0.5 leading-tight ${mutedText}`}>
-                            Rendimento diário · Saque após 3 dias · QR Code PIX
+                            Carregados, entregues, valor por pacote e bônus
                           </div>
                         </div>
                       </div>
-                      <ArrowRight className={`w-4 h-4 shrink-0 ${isDark ? 'text-emerald-400' : 'text-emerald-600'}`} />
+                      <ArrowRight className="w-4 h-4 shrink-0 text-[#FF6A1A]" />
                     </button>
                   </div>
                 </div>
@@ -14941,15 +15087,17 @@ export default function App() {
           </div>
         )}
 
-        {/* ================= ABA INVESTIMENTOS (FUNDO MOTOBOY & COTAS) ================= */}
-        {activeTab === 'investments' && (
-          <InvestimentosScreen
+        {/* ================= ABA PACOTES (ROTAS & ENTREGAS DO DIA) ================= */}
+        {activeTab === 'packages' && (
+          <PacotesScreen
             isDark={isDark}
-            userStorageKey={getStorageKeyForUser(currentUser)}
-            currentBalance={totals.lucro}
-            isAdmin={isUserAdmin(currentUser)}
-            currentUserEmail={currentUser?.email || ''}
-            currentUserName={currentUser?.name || ''}
+            routes={dbState.packageRoutes || []}
+            companyPresets={dbState.packageCompanyPresets}
+            onUpdateCompanyPresets={handleUpdatePackageCompanyPresets}
+            courierName={currentUser?.name}
+            bikeModel={dbState.fuelConfig?.bikeModelName}
+            onSaveRoute={handleSavePackageRoute}
+            onDeleteRoute={handleDeletePackageRoute}
           />
         )}
 
@@ -16508,11 +16656,105 @@ export default function App() {
               </button>
             </div>
 
-            {/* 5. DADOS LOCAIS */}
+            {/* 5. BACKUP & SINCRONIZAÇÃO NA NUVEM */}
+            <div className="flex flex-col gap-3 pt-2">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-xs font-black uppercase tracking-wider text-[#FF6A1A]">
+                  Backup & Sincronização na Nuvem
+                </span>
+                <span className={`text-[11px] font-medium ${mutedText}`}>
+                  {currentUser.email} · {lastSyncTime}
+                </span>
+              </div>
+
+              {/* Restaurar Dados da Nuvem */}
+              <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 py-3 border-b ${dividerBorder}`}>
+                <div className="flex items-start gap-2.5">
+                  <Database className="w-5 h-5 shrink-0 mt-0.5 text-sky-500 dark:text-sky-400" />
+                  <div>
+                    <div className={`text-sm font-bold ${isDark ? 'text-slate-200' : 'text-slate-900'}`}>
+                      Restaurar Dados da Nuvem
+                    </div>
+                    <div className={`text-xs mt-0.5 ${mutedText}`}>
+                      Recupera corridas, gastos, KM, manutenções e configurações do banco de dados e sincroniza este aparelho.
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={isSyncing}
+                  onClick={() => handleRestoreFromCloud(true)}
+                  className="px-3 py-1.5 rounded-lg text-xs font-bold text-sky-500 hover:text-sky-400 bg-transparent border border-sky-500/40 hover:border-sky-500/70 disabled:opacity-50 cursor-pointer self-start sm:self-center shrink-0 flex items-center gap-1.5 transition-colors"
+                >
+                  {isSyncing && syncActionType === 'download' ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Download className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {isSyncing && syncActionType === 'download' ? 'Restaurando...' : 'Restaurar da Nuvem'}
+                  </span>
+                </button>
+              </div>
+
+              {/* Enviar / Sincronizar Agora para a Nuvem */}
+              <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 py-3 border-b ${dividerBorder}`}>
+                <div className="flex items-start gap-2.5">
+                  <RefreshCw className="w-5 h-5 shrink-0 mt-0.5 text-[#FF6A1A]" />
+                  <div>
+                    <div className={`text-sm font-bold ${isDark ? 'text-slate-200' : 'text-slate-900'}`}>
+                      Sincronizar com a Nuvem
+                    </div>
+                    <div className={`text-xs mt-0.5 ${mutedText}`}>
+                      Envia os dados atuais deste dispositivo para o banco de dados na nuvem.
+                    </div>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={isSyncing}
+                  onClick={() => handleUploadToCloud(true)}
+                  className="px-3 py-1.5 rounded-lg text-xs font-bold text-[#FF6A1A] hover:text-[#ff7b33] bg-transparent border border-[#FF6A1A]/40 hover:border-[#FF6A1A]/70 disabled:opacity-50 cursor-pointer self-start sm:self-center shrink-0 flex items-center gap-1.5 transition-colors"
+                >
+                  {isSyncing && syncActionType === 'upload' ? (
+                    <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                  ) : (
+                    <Upload className="w-3.5 h-3.5" />
+                  )}
+                  <span>
+                    {isSyncing && syncActionType === 'upload' ? 'Sincronizando...' : 'Sincronizar Agora'}
+                  </span>
+                </button>
+              </div>
+
+              {syncFeedbackBanner && (
+                <div
+                  className={`px-3.5 py-2.5 rounded-xl border text-xs font-medium flex items-start justify-between gap-2 bg-transparent ${
+                    syncFeedbackBanner.startsWith('✅')
+                      ? 'border-emerald-500/40 text-emerald-500 dark:text-emerald-400'
+                      : syncFeedbackBanner.startsWith('⚠️')
+                      ? 'border-amber-500/40 text-amber-500 dark:text-amber-400'
+                      : `${dividerBorder} ${secondaryText}`
+                  }`}
+                >
+                  <span>{syncFeedbackBanner}</span>
+                  <button
+                    type="button"
+                    onClick={() => setSyncFeedbackBanner(null)}
+                    className="p-0.5 opacity-70 hover:opacity-100 cursor-pointer shrink-0"
+                    aria-label="Fechar aviso"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* 6. DADOS LOCAIS */}
             <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 py-3 border-b ${dividerBorder}`}>
               <div>
-                <div className="text-sm font-bold text-rose-500">Restaurar Banco de Dados</div>
-                <div className={`text-xs ${mutedText}`}>Restaura os dados originais no armazenamento local</div>
+                <div className="text-sm font-bold text-rose-500">Limpar Armazenamento Local</div>
+                <div className={`text-xs ${mutedText}`}>Apaga apenas os dados salvos neste dispositivo (mantém o backup da nuvem)</div>
               </div>
               <button
                 type="button"
@@ -16645,14 +16887,27 @@ export default function App() {
                   {
                     id: 'faturamento_previsto',
                     title: 'Faturamento Previsto',
-                    subtitle: 'Selecionar dias futuros no calendário',
+                    subtitle: 'Dias futuros no calendário',
                     icon: CalendarDays,
                     badgeClass: 'bg-sky-500/15 border-sky-500/35 text-sky-400',
                     hoverBorder: 'hover:border-sky-500/60',
-                    spanFull: true,
+                    spanFull: false,
                     onSelect: () => {
                       closeQuickRegisterCockpit(true);
                       openNewProjectedRevenueModal();
+                    },
+                  },
+                  {
+                    id: 'pacotes',
+                    title: 'Adicionar Pacotes',
+                    subtitle: 'Flex, entregues e bônus',
+                    icon: Package,
+                    badgeClass: 'bg-amber-500/15 border-amber-500/35 text-amber-400',
+                    hoverBorder: 'hover:border-amber-500/60',
+                    spanFull: false,
+                    onSelect: () => {
+                      closeQuickRegisterCockpit(true);
+                      setShowPackageRouteModal(true);
                     },
                   },
                 ].map((action, idx) => {
@@ -16809,7 +17064,7 @@ export default function App() {
             { id: 'dashboard', label: 'Painel', icon: Home },
             { id: 'maintenance', label: 'Moto', icon: Wrench },
             { id: 'billing', label: 'Finanças', icon: BarChart3 },
-            { id: 'investments', label: 'Investir', icon: TrendingUp },
+            { id: 'packages', label: 'Flex', icon: Package },
             { id: 'history', label: 'Histórico', icon: History },
             { id: 'progress', label: 'Progresso', icon: Trophy },
             { id: 'settings', label: 'Config', icon: Settings },
@@ -18321,9 +18576,9 @@ export default function App() {
       {showResetConfirm && (
         <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-center justify-center p-4">
           <div className={`w-full max-w-md rounded-2xl sm:rounded-3xl p-5 sm:p-6 ${surfaceCard}`}>
-            <h3 className="text-base sm:text-lg font-black">Apagar todos os registros?</h3>
+            <h3 className="text-base sm:text-lg font-black">Apagar dados locais?</h3>
             <p className={`text-xs sm:text-sm mt-2 ${mutedText}`}>
-              Isso limpará as tabelas locais do Room Database e restaurará os cards padrão.
+              Isso limpará apenas os dados armazenados localmente neste dispositivo e restaurará os cards padrão. Seu backup na nuvem continuará salvo caso queira restaurar depois.
             </p>
             <div className="flex gap-3 mt-5 sm:mt-6">
               <button
@@ -18333,15 +18588,20 @@ export default function App() {
                 Cancelar
               </button>
               <button
-                onClick={async () => {
+                onClick={() => {
                   const fresh = createCleanDatabaseState(currentUser?.bikeModel);
-                  await clearRemoteCloudData(currentUser?.email ?? null);
-                  await persistAndEnqueueWorkManager(fresh);
+                  setDbState(fresh);
+                  localStorage.setItem(getStorageKeyForUser(currentUser), JSON.stringify(fresh));
+                  setPendingSyncCount(0);
+                  setWorkManagerStatus('Dados locais apagados · Backup na nuvem preservado');
+                  setSyncFeedbackBanner(
+                    'Dados locais apagados neste dispositivo. Clique em "Restaurar da Nuvem" caso queira recuperar seu backup.'
+                  );
                   setShowResetConfirm(false);
                 }}
                 className="flex-1 py-2.5 rounded-xl text-xs font-bold bg-rose-500 text-white cursor-pointer"
               >
-                Confirmar Reset
+                Confirmar Limpeza
               </button>
             </div>
           </div>
@@ -20836,6 +21096,16 @@ export default function App() {
         currentBalance={adjustBaseBalance}
         onConfirmAdjust={handleConfirmAdjustBalance}
         isDark={isDark}
+      />
+
+      <PackageRouteModal
+        isOpen={showPackageRouteModal}
+        isDark={isDark}
+        routes={dbState.packageRoutes || []}
+        companyPresets={dbState.packageCompanyPresets}
+        onUpdateCompanyPresets={handleUpdatePackageCompanyPresets}
+        onClose={() => setShowPackageRouteModal(false)}
+        onSaveRoute={handleSavePackageRoute}
       />
     </div>
   );

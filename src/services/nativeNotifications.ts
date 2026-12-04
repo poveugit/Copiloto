@@ -8,7 +8,7 @@ import { LocalNotifications } from '@capacitor/local-notifications';
  * Nenhuma notificação é desenhada dentro do app.
  */
 
-export type NotificationChannelId = 'maintenance' | 'investments';
+export type NotificationChannelId = 'maintenance';
 
 export type NotificationPermissionState = 'granted' | 'denied' | 'prompt' | 'unsupported';
 
@@ -19,7 +19,7 @@ export interface NativeNotificationPayload {
   body: string;
   channel: NotificationChannelId;
   /** Aba do app a abrir quando o usuário tocar na notificação. */
-  targetTab?: 'maintenance' | 'investments' | 'dashboard';
+  targetTab?: 'maintenance' | 'packages' | 'dashboard';
 }
 
 const CHANNELS: Array<{
@@ -33,12 +33,6 @@ const CHANNELS: Array<{
     name: 'Alertas de Manutenção',
     description: 'Avisos de troca de óleo, pneus, relação e demais itens da moto.',
     importance: 4,
-  },
-  {
-    id: 'investments',
-    name: 'Investimentos',
-    description: 'Depósitos, confirmações de PIX e solicitações de resgate.',
-    importance: 5,
   },
 ];
 

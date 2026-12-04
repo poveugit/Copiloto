@@ -287,7 +287,8 @@
   }
 
   /* De-frame the modal overlay */
-  .mei-modal-overlay {
+  .mei-modal-overlay,
+  .flex-modal-overlay {
     position: static !important;
     background: transparent !important;
     padding: 0 !important;
@@ -303,7 +304,8 @@
     z-index: auto !important;
   }
 
-  .mei-modal-card {
+  .mei-modal-card,
+  .flex-modal-card {
     position: static !important;
     background: #ffffff !important;
     color: #0f172a !important;
@@ -318,7 +320,8 @@
   }
 
   /* Ensure the printable container expands naturally without overflow cutting */
-  #printable-mei-report {
+  #printable-mei-report,
+  #printable-flex-report {
     display: block !important;
     position: static !important;
     width: 100% !important;
@@ -333,45 +336,59 @@
   }
 
   /* Force high contrast black text for tables and labels */
-  #printable-mei-report * {
+  #printable-mei-report *,
+  #printable-flex-report * {
     color: #0f172a !important;
     border-color: #cbd5e1 !important;
     box-shadow: none !important;
   }
 
   /* Keep fiscal indicator badges readable with light backgrounds */
-  #printable-mei-report .print-badge-revenue {
+  #printable-mei-report .print-badge-revenue,
+  #printable-flex-report .print-badge-revenue {
     background-color: #f0f9ff !important;
     border: 1px solid #7dd3fc !important;
     color: #0369a1 !important;
   }
 
-  #printable-mei-report .print-badge-expense {
+  #printable-mei-report .print-badge-expense,
+  #printable-flex-report .print-badge-expense {
     background-color: #fff1f2 !important;
     border: 1px solid #fda4af !important;
     color: #be123c !important;
   }
 
-  #printable-mei-report .print-badge-profit {
+  #printable-mei-report .print-badge-profit,
+  #printable-flex-report .print-badge-profit {
     background-color: #f0fdf4 !important;
     border: 1px solid #86efac !important;
     color: #15803d !important;
   }
 
-  #printable-mei-report .print-brand-orange {
+  #printable-flex-report .print-badge-highlight {
+    background-color: #fff7ed !important;
+    border: 1px solid #fdba74 !important;
+    color: #c2410c !important;
+  }
+
+  #printable-mei-report .print-brand-orange,
+  #printable-flex-report .print-brand-orange {
     color: #ea580c !important;
   }
 
-  #printable-mei-report .print-text-muted {
+  #printable-mei-report .print-text-muted,
+  #printable-flex-report .print-text-muted {
     color: #64748b !important;
   }
 
-  #printable-mei-report table {
+  #printable-mei-report table,
+  #printable-flex-report table {
     width: 100% !important;
     page-break-inside: auto;
   }
 
-  #printable-mei-report tr {
+  #printable-mei-report tr,
+  #printable-flex-report tr {
     page-break-inside: avoid;
     page-break-after: auto;
   }

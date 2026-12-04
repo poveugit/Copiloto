@@ -63,6 +63,29 @@ export interface ProjectedRevenueBalanceInfo {
   progressPct: number;
 }
 
+export type PackageBonusType = 'fixed' | 'per_package';
+
+export interface PackageRouteEntry {
+  id: string;
+  date: string; // YYYY-MM-DD
+  routeName: string; // Ex: Shopee, Mercado Livre, Amazon, Loggi, Flex
+  loadedPackages: number;
+  deliveredPackages: number;
+  failedPackages: number;
+  ratePerPackage: number;
+  hasBonus: boolean;
+  bonusType: PackageBonusType;
+  bonusValue: number; // Valor fixo em R$ ou bônus extra por pacote entregue
+  bonusAmount: number; // Total calculado de bônus em R$
+  bonusReason?: string;
+  baseAmount: number; // deliveredPackages * ratePerPackage
+  totalAmount: number; // baseAmount + bonusAmount
+  notes?: string;
+  linkedEntryId?: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
 function parseYmdMiddayMs(ymd: string): number {
   const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(ymd || '').trim());
   if (!m) return NaN;
@@ -590,6 +613,16 @@ export const DEFAULT_FINANCIAL_PLAN: FinancialPlanningConfig = {
   customDailyKmBase: 0,
 };
 
+export const DEFAULT_PACKAGE_COMPANY_PRESETS: string[] = [
+  'Shopee',
+  'Mercado Livre',
+  'Amazon',
+  'Loggi',
+  'Flex',
+  'Correios',
+  'Particular',
+];
+
 export interface LocalRoomDatabaseState {
   entries: RideEntry[];
   expenses: ExpenseEntry[];
@@ -608,6 +641,8 @@ export interface LocalRoomDatabaseState {
   bikeExpenses?: BikeExpenseItem[];
   householdExpenses?: HouseholdExpenseItem[];
   projectedRevenues?: ProjectedRevenueItem[];
+  packageRoutes?: PackageRouteEntry[];
+  packageCompanyPresets?: string[];
   customApps: AppDefinition[];
   customCategories: CategoryDefinition[];
   customIcons?: string[];
@@ -622,6 +657,7 @@ export interface LocalRoomDatabaseState {
   deletedBikeExpenseIds?: string[];
   deletedHouseholdExpenseIds?: string[];
   deletedProjectedRevenueIds?: string[];
+  deletedPackageRouteIds?: string[];
   lastSyncedAt?: string;
 }
 
@@ -705,6 +741,8 @@ async function fetchCloudExpenseConfigLists(
   deletedBikeIds?: string[];
   projectedRevenues?: ProjectedRevenueItem[];
   deletedProjectedIds?: string[];
+  packageRoutes?: PackageRouteEntry[];
+  deletedPackageRouteIds?: string[];
 }> {
   try {
     const res: any = await withTimeout(
@@ -724,9 +762,13 @@ async function fetchCloudExpenseConfigLists(
     const deletedProjectedIds: string[] | undefined = Array.isArray(snap.deletedProjectedRevenueIds)
       ? snap.deletedProjectedRevenueIds.map((id: unknown) => String(id))
       : undefined;
+    const deletedPackageRouteIds: string[] | undefined = Array.isArray(snap.deletedPackageRouteIds)
+      ? snap.deletedPackageRouteIds.map((id: unknown) => String(id))
+      : undefined;
     const delHouseSet = new Set<string>(deletedHouseholdIds || []);
     const delBikeSet = new Set<string>(deletedBikeIds || []);
     const delProjSet = new Set<string>(deletedProjectedIds || []);
+    const delPkgSet = new Set<string>(deletedPackageRouteIds || []);
     const pick = <T extends { id: string }>(
       a: unknown,
       b: unknown,
@@ -747,6 +789,8 @@ async function fetchCloudExpenseConfigLists(
       deletedBikeIds,
       projectedRevenues: pick<ProjectedRevenueItem>(snap.projectedRevenues, m.projectedRevenues, delProjSet),
       deletedProjectedIds,
+      packageRoutes: pick<PackageRouteEntry>(snap.packageRoutes, m.packageRoutes, delPkgSet),
+      deletedPackageRouteIds,
     };
   } catch {
     return {};
@@ -858,6 +902,7 @@ function hasPopulatedData(state?: Partial<LocalRoomDatabaseState> | null): boole
   const eLen = Array.isArray(state.entries) ? state.entries.length : 0;
   const xLen = Array.isArray(state.expenses) ? state.expenses.length : 0;
   const pLen = Array.isArray(state.projectedRevenues) ? state.projectedRevenues.length : 0;
+  const pkgLen = Array.isArray(state.packageRoutes) ? state.packageRoutes.length : 0;
   const odo = Number(state.fuelConfig?.odometerBaseKm || 0);
   const customBike =
     state.fuelConfig?.bikeModelName &&
@@ -867,7 +912,7 @@ function hasPopulatedData(state?: Partial<LocalRoomDatabaseState> | null): boole
     state.maintenanceItems.some(
       m => Number(m.lastChangeKm) > 0 || (Array.isArray(m.history) && m.history.length > 0)
     );
-  return eLen > 0 || xLen > 0 || pLen > 0 || odo > 0 || Boolean(customBike) || Boolean(hasMaintChanges);
+  return eLen > 0 || xLen > 0 || pLen > 0 || pkgLen > 0 || odo > 0 || Boolean(customBike) || Boolean(hasMaintChanges);
 }
 
 export async function runWorkManagerCloudSync(
@@ -918,6 +963,9 @@ export async function runWorkManagerCloudSync(
   let effectiveDeletedProjectedIds: string[] = Array.isArray(state.deletedProjectedRevenueIds)
     ? state.deletedProjectedRevenueIds.map(String)
     : [];
+  let effectiveDeletedPackageRouteIds: string[] = Array.isArray(state.deletedPackageRouteIds)
+    ? state.deletedPackageRouteIds.map(String)
+    : [];
   let effectiveHousehold: HouseholdExpenseItem[] = (state.householdExpenses || []).filter(
     h => h && !effectiveDeletedHouseholdIds.includes(String(h.id))
   );
@@ -926,6 +974,9 @@ export async function runWorkManagerCloudSync(
   );
   let effectiveProjectedRevenues: ProjectedRevenueItem[] = (state.projectedRevenues || []).filter(
     p => p && !effectiveDeletedProjectedIds.includes(String(p.id))
+  );
+  let effectivePackageRoutes: PackageRouteEntry[] = (state.packageRoutes || []).filter(
+    r => r && !effectiveDeletedPackageRouteIds.includes(String(r.id))
   );
   const syncClient = getSupabaseClient();
   if (syncClient) {
@@ -959,6 +1010,17 @@ export async function runWorkManagerCloudSync(
         effectiveDeletedProjectedIds = cloudLists.deletedProjectedIds;
       }
     }
+    if (
+      effectivePackageRoutes.length === 0 &&
+      effectiveDeletedPackageRouteIds.length === 0 &&
+      Array.isArray(cloudLists.packageRoutes) &&
+      cloudLists.packageRoutes.length > 0
+    ) {
+      effectivePackageRoutes = cloudLists.packageRoutes;
+      if (cloudLists.deletedPackageRouteIds) {
+        effectiveDeletedPackageRouteIds = cloudLists.deletedPackageRouteIds;
+      }
+    }
   }
 
   const cloudSnapshot: LocalRoomDatabaseState = {
@@ -990,9 +1052,14 @@ export async function runWorkManagerCloudSync(
     deletedBikeExpenseIds: effectiveDeletedBikeIds,
     deletedHouseholdExpenseIds: effectiveDeletedHouseholdIds,
     deletedProjectedRevenueIds: effectiveDeletedProjectedIds,
+    deletedPackageRouteIds: effectiveDeletedPackageRouteIds,
     householdExpenses: effectiveHousehold,
     bikeExpenses: effectiveBike,
     projectedRevenues: effectiveProjectedRevenues,
+    packageRoutes: effectivePackageRoutes,
+    packageCompanyPresets: Array.isArray(state.packageCompanyPresets)
+      ? state.packageCompanyPresets.filter(Boolean)
+      : undefined,
     lastSyncedAt: isoNow,
   };
 
@@ -1115,6 +1182,10 @@ export async function runWorkManagerCloudSync(
         householdExpenses: effectiveHousehold,
         bikeExpenses: effectiveBike,
         projectedRevenues: effectiveProjectedRevenues,
+        packageRoutes: effectivePackageRoutes,
+        packageCompanyPresets: Array.isArray(state.packageCompanyPresets)
+          ? state.packageCompanyPresets.filter(Boolean)
+          : undefined,
         cloudSnapshot,
         ...(pilotProfileObj ? { pilotProfile: pilotProfileObj } : {}),
       };
@@ -1499,6 +1570,10 @@ function combineSnapshotsList(
     s => s.deletedProjectedRevenueIds,
     s => s.projectedRevenues
   );
+  const delPackageRoutes = collectDeletedConfigIds(
+    s => s.deletedPackageRouteIds,
+    s => s.packageRoutes
+  );
   const delCategories = collectDeletedConfigIds(
     s => s.deletedCategoryIds,
     s => s.customCategories
@@ -1520,6 +1595,15 @@ function combineSnapshotsList(
     for (const p of s.projectedRevenues || []) {
       if (p && !delProjected.has(String(p.id)) && !projMap.has(String(p.id))) {
         projMap.set(String(p.id), p);
+      }
+    }
+  }
+
+  const pkgMap = new Map<string, PackageRouteEntry>();
+  for (const s of sorted) {
+    for (const r of s.packageRoutes || []) {
+      if (r && !delPackageRoutes.has(String(r.id)) && !pkgMap.has(String(r.id))) {
+        pkgMap.set(String(r.id), r);
       }
     }
   }
@@ -1548,6 +1632,10 @@ function combineSnapshotsList(
     householdExpenses: bestHousehold,
     bikeExpenses: bestBike,
     projectedRevenues: Array.from(projMap.values()),
+    packageRoutes: Array.from(pkgMap.values()),
+    packageCompanyPresets:
+      sorted.find(s => Array.isArray(s.packageCompanyPresets) && s.packageCompanyPresets.length > 0)
+        ?.packageCompanyPresets || best.packageCompanyPresets,
     customCategories: Array.from(catCombinedMap.values()),
     customIcons: combinedCustomIcons,
     deletedCategoryIds: Array.from(delCategories),
@@ -1556,6 +1644,7 @@ function combineSnapshotsList(
     deletedBikeExpenseIds: Array.from(delBike),
     deletedHouseholdExpenseIds: Array.from(delHousehold),
     deletedProjectedRevenueIds: Array.from(delProjected),
+    deletedPackageRouteIds: Array.from(delPackageRoutes),
   };
 }
 
@@ -1723,6 +1812,9 @@ export async function fetchRemoteCloudData(
         const deletedProjectedRevenueSet = new Set<string>(
           Array.isArray(snap.deletedProjectedRevenueIds) ? snap.deletedProjectedRevenueIds.map(String) : []
         );
+        const deletedPackageRouteSet = new Set<string>(
+          Array.isArray(snap.deletedPackageRouteIds) ? snap.deletedPackageRouteIds.map(String) : []
+        );
 
         const entryMap = new Map<number, RideEntry>();
         for (const e of tableEntries) {
@@ -1889,6 +1981,21 @@ export async function fetchRemoteCloudData(
               (p: ProjectedRevenueItem) => p && !deletedProjectedRevenueSet.has(String(p.id))
             );
           })(),
+          packageRoutes: (() => {
+            const raw = Array.isArray(snap.packageRoutes)
+              ? snap.packageRoutes
+              : Array.isArray(m.packageRoutes)
+              ? m.packageRoutes
+              : [];
+            return raw.filter(
+              (r: PackageRouteEntry) => r && !deletedPackageRouteSet.has(String(r.id))
+            );
+          })(),
+          packageCompanyPresets: Array.isArray(snap.packageCompanyPresets)
+            ? snap.packageCompanyPresets.filter((item: unknown) => typeof item === 'string' && item.trim().length > 0)
+            : Array.isArray(m.packageCompanyPresets)
+            ? m.packageCompanyPresets.filter((item: unknown) => typeof item === 'string' && item.trim().length > 0)
+            : undefined,
           customApps: Array.isArray(settings?.custom_apps)
             ? settings.custom_apps
             : Array.isArray(snap.customApps)
@@ -1911,6 +2018,7 @@ export async function fetchRemoteCloudData(
           deletedBikeExpenseIds: Array.from(deletedBikeExpenseSet),
           deletedHouseholdExpenseIds: Array.from(deletedHouseholdExpenseSet),
           deletedProjectedRevenueIds: Array.from(deletedProjectedRevenueSet),
+          deletedPackageRouteIds: Array.from(deletedPackageRouteSet),
           lastSyncedAt: snap.lastSyncedAt || settings?.updated_at,
         });
       }
@@ -1968,6 +2076,12 @@ export async function uploadLocalDataToCloud(
       ...(remote?.deletedProjectedRevenueIds || []).map(String),
     ])
   );
+  const deletedPackageRouteIds = Array.from(
+    new Set<string>([
+      ...(localState.deletedPackageRouteIds || []).map(String),
+      ...(remote?.deletedPackageRouteIds || []).map(String),
+    ])
+  );
   const deletedCategoryIds = Array.from(
     new Set<string>([
       ...(localState.deletedCategoryIds || []).map(String),
@@ -1986,6 +2100,7 @@ export async function uploadLocalDataToCloud(
   const delBikeSet = new Set(deletedBikeExpenseIds);
   const delHouseholdSet = new Set(deletedHouseholdExpenseIds);
   const delProjectedSet = new Set(deletedProjectedRevenueIds);
+  const delPackageRouteSet = new Set(deletedPackageRouteIds);
 
   // Preserve remote entries/expenses that aren't deleted, but local entries/expenses override on same ID
   const entriesMap = new Map<number, RideEntry>();
@@ -2057,6 +2172,21 @@ export async function uploadLocalDataToCloud(
   }
   const mergedUploadProjected = Array.from(projUploadMap.values());
 
+  const pkgUploadMap = new Map<string, PackageRouteEntry>();
+  for (const r of remote?.packageRoutes || []) {
+    if (r && !delPackageRouteSet.has(String(r.id))) {
+      pkgUploadMap.set(String(r.id), r);
+    }
+  }
+  for (const r of localState.packageRoutes || []) {
+    if (r && !delPackageRouteSet.has(String(r.id))) {
+      pkgUploadMap.set(String(r.id), r);
+    }
+  }
+  const mergedUploadPackageRoutes = Array.from(pkgUploadMap.values()).sort(
+    (a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)
+  );
+
   // Local maintenance items and local fuelConfig / goals take priority when sending to cloud
   const stateToPush: LocalRoomDatabaseState = {
     ...localState,
@@ -2065,6 +2195,11 @@ export async function uploadLocalDataToCloud(
     householdExpenses: finalHouseholdExpenses,
     bikeExpenses: finalBikeExpenses,
     projectedRevenues: mergedUploadProjected,
+    packageRoutes: mergedUploadPackageRoutes,
+    packageCompanyPresets:
+      Array.isArray(localState.packageCompanyPresets) && localState.packageCompanyPresets.length > 0
+        ? localState.packageCompanyPresets
+        : remote?.packageCompanyPresets,
     customCategories: mergedUploadCats,
     customIcons: mergedUploadIcons,
     deletedCategoryIds,
@@ -2073,6 +2208,7 @@ export async function uploadLocalDataToCloud(
     deletedBikeExpenseIds,
     deletedHouseholdExpenseIds,
     deletedProjectedRevenueIds,
+    deletedPackageRouteIds,
     lastSyncedAt: isoNow,
   };
 
@@ -2092,6 +2228,24 @@ export async function uploadLocalDataToCloud(
       totalKm,
     },
   };
+}
+
+function hasRestorableRemoteData(remote?: Partial<LocalRoomDatabaseState> | null): boolean {
+  if (!remote) return false;
+  return Boolean(
+    hasPopulatedData(remote) ||
+      (remote.entries || []).length > 0 ||
+      (remote.expenses || []).length > 0 ||
+      (remote.projectedRevenues || []).length > 0 ||
+      (remote.packageRoutes || []).length > 0 ||
+      (remote.packageCompanyPresets || []).length > 0 ||
+      isHouseholdListCustomized(remote.householdExpenses, remote.deletedHouseholdExpenseIds) ||
+      isBikeListCustomized(remote.bikeExpenses, remote.deletedBikeExpenseIds) ||
+      (remote.customApps || []).length > 0 ||
+      (remote.customCategories || []).length > 0 ||
+      (remote.customShifts || []).length > 0 ||
+      remote.lastSyncedAt
+  );
 }
 
 /**
@@ -2115,7 +2269,7 @@ export async function downloadCloudDataToLocal(
 
   const remote = await fetchRemoteCloudData(userEmail);
 
-  if (!remote || (!hasPopulatedData(remote) && (remote.entries || []).length === 0 && (remote.expenses || []).length === 0)) {
+  if (!remote || !hasRestorableRemoteData(remote)) {
     await pushExpenseConfigIfCloudMissing(localState, userEmail);
     const ridesKm = localState.entries.reduce((s, e) => s + Number(e.km || 0), 0);
     const totalKm = (Number(localState.fuelConfig?.odometerBaseKm) || 0) + ridesKm;
@@ -2158,11 +2312,18 @@ export async function downloadCloudDataToLocal(
       ...(remote.deletedProjectedRevenueIds || []).map(String),
     ])
   );
+  const deletedPackageRouteIds = Array.from(
+    new Set<string>([
+      ...(localState.deletedPackageRouteIds || []).map(String),
+      ...(remote.deletedPackageRouteIds || []).map(String),
+    ])
+  );
   const delEntrySet = new Set(deletedEntryIds);
   const delExpenseSet = new Set(deletedExpenseIds);
   const delBikeSet = new Set(deletedBikeExpenseIds);
   const delHouseholdSet = new Set(deletedHouseholdExpenseIds);
   const delProjectedSet = new Set(deletedProjectedRevenueIds);
+  const delPackageRouteSet = new Set(deletedPackageRouteIds);
 
   // Merge Entries (Local first, then Remote so Remote updates win when downloading from cloud)
   const entriesMap = new Map<number, RideEntry>();
@@ -2348,6 +2509,21 @@ export async function downloadCloudDataToLocal(
   }
   const mergedProjectedRevenues = Array.from(projDownloadMap.values());
 
+  const pkgDownloadMap = new Map<string, PackageRouteEntry>();
+  for (const r of localState.packageRoutes || []) {
+    if (r && !delPackageRouteSet.has(String(r.id))) {
+      pkgDownloadMap.set(String(r.id), r);
+    }
+  }
+  for (const r of remote.packageRoutes || []) {
+    if (r && !delPackageRouteSet.has(String(r.id))) {
+      pkgDownloadMap.set(String(r.id), r);
+    }
+  }
+  const mergedPackageRoutes = Array.from(pkgDownloadMap.values()).sort(
+    (a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)
+  );
+
   const mergedState: LocalRoomDatabaseState = {
     ...localState,
     entries: mergedEntries,
@@ -2355,6 +2531,11 @@ export async function downloadCloudDataToLocal(
     householdExpenses: mergedHouseholdExpenses,
     bikeExpenses: mergedBikeExpenses,
     projectedRevenues: mergedProjectedRevenues,
+    packageRoutes: mergedPackageRoutes,
+    packageCompanyPresets:
+      Array.isArray(remote.packageCompanyPresets) && remote.packageCompanyPresets.length > 0
+        ? remote.packageCompanyPresets
+        : localState.packageCompanyPresets,
     maintenanceItems: mergedMaintItems,
     dailyGoal: Number(remote.dailyGoal ?? localState.dailyGoal ?? 0),
     weeklyGoal: Number(remote.weeklyGoal ?? localState.weeklyGoal ?? 0),
@@ -2386,6 +2567,7 @@ export async function downloadCloudDataToLocal(
     deletedBikeExpenseIds,
     deletedHouseholdExpenseIds,
     deletedProjectedRevenueIds,
+    deletedPackageRouteIds,
     lastSyncedAt: isoNow,
   };
 
@@ -2406,6 +2588,254 @@ export async function downloadCloudDataToLocal(
       entries: mergedState.entries.length,
       expenses: mergedState.expenses.length,
       maintCards: mergedState.maintenanceItems.length,
+      totalKm,
+    },
+  };
+}
+
+/**
+ * RESTAURAR DADOS DA NUVEM (Solicitação manual nas Configurações)
+ * Busca os dados diretamente no banco de dados da nuvem ignorando exclusões/limpezas locais,
+ * restaura corridas, gastos, KM, manutenções, contas, projeções e configurações no aparelho e sincroniza.
+ */
+export async function restoreCloudDataToLocal(
+  localState: LocalRoomDatabaseState,
+  userEmail?: string | null
+): Promise<{
+  success: boolean;
+  foundRemoteData: boolean;
+  status: string;
+  timestamp: string;
+  mergedState: LocalRoomDatabaseState;
+  stats: { entries: number; expenses: number; maintCards: number; totalKm: number };
+}> {
+  const nowStr = new Date().toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const isoNow = new Date().toISOString();
+
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    const ridesKm = localState.entries.reduce((s, e) => s + Number(e.km || 0), 0);
+    const totalKm = (Number(localState.fuelConfig?.odometerBaseKm) || 0) + ridesKm;
+    return {
+      success: false,
+      foundRemoteData: false,
+      status: 'Sem conexão com a internet para restaurar da nuvem',
+      timestamp: nowStr,
+      mergedState: localState,
+      stats: {
+        entries: localState.entries.length,
+        expenses: localState.expenses.length,
+        maintCards: localState.maintenanceItems.length,
+        totalKm,
+      },
+    };
+  }
+
+  const remote = await fetchRemoteCloudData(userEmail);
+
+  if (!remote || !hasRestorableRemoteData(remote)) {
+    const ridesKm = localState.entries.reduce((s, e) => s + Number(e.km || 0), 0);
+    const totalKm = (Number(localState.fuelConfig?.odometerBaseKm) || 0) + ridesKm;
+    return {
+      success: false,
+      foundRemoteData: false,
+      status: 'Nenhum dado encontrado na nuvem ainda',
+      timestamp: nowStr,
+      mergedState: localState,
+      stats: {
+        entries: localState.entries.length,
+        expenses: localState.expenses.length,
+        maintCards: localState.maintenanceItems.length,
+        totalKm,
+      },
+    };
+  }
+
+  const deletedEntryIds = Array.from(new Set<number>((remote.deletedEntryIds || []).map(Number)));
+  const deletedExpenseIds = Array.from(new Set<number>((remote.deletedExpenseIds || []).map(Number)));
+  const deletedBikeExpenseIds = Array.from(new Set<string>((remote.deletedBikeExpenseIds || []).map(String)));
+  const deletedHouseholdExpenseIds = Array.from(
+    new Set<string>((remote.deletedHouseholdExpenseIds || []).map(String))
+  );
+  const deletedProjectedRevenueIds = Array.from(
+    new Set<string>((remote.deletedProjectedRevenueIds || []).map(String))
+  );
+  const deletedPackageRouteIds = Array.from(
+    new Set<string>((remote.deletedPackageRouteIds || []).map(String))
+  );
+  const deletedCategoryIds = Array.from(new Set<string>((remote.deletedCategoryIds || []).map(String)));
+  const deletedShiftIds = Array.from(new Set<string>((remote.deletedShiftIds || []).map(String)));
+  const deletedAppIds = Array.from(new Set<string>((remote.deletedAppIds || []).map(String)));
+
+  const delEntrySet = new Set(deletedEntryIds);
+  const delExpenseSet = new Set(deletedExpenseIds);
+  const delBikeSet = new Set(deletedBikeExpenseIds);
+  const delHouseholdSet = new Set(deletedHouseholdExpenseIds);
+  const delProjectedSet = new Set(deletedProjectedRevenueIds);
+  const delPackageRouteSet = new Set(deletedPackageRouteIds);
+  const delCategorySet = new Set(deletedCategoryIds);
+  const delShiftSet = new Set(deletedShiftIds);
+  const delAppSet = new Set(deletedAppIds);
+
+  const entriesMap = new Map<number, RideEntry>();
+  for (const e of localState.entries || []) {
+    if (e && !delEntrySet.has(Number(e.id)) && !isLegacyDemoEntry(e)) {
+      entriesMap.set(Number(e.id), e);
+    }
+  }
+  for (const e of remote.entries || []) {
+    if (e && !delEntrySet.has(Number(e.id)) && !isLegacyDemoEntry(e)) {
+      entriesMap.set(Number(e.id), e);
+    }
+  }
+  const restoredEntries = Array.from(entriesMap.values()).sort(
+    (a, b) => b.date.localeCompare(a.date) || b.id - a.id
+  );
+
+  const expensesMap = new Map<number, ExpenseEntry>();
+  for (const ex of localState.expenses || []) {
+    if (ex && !delExpenseSet.has(Number(ex.id)) && !isLegacyDemoExpense(ex)) {
+      expensesMap.set(Number(ex.id), ex);
+    }
+  }
+  for (const ex of remote.expenses || []) {
+    if (ex && !delExpenseSet.has(Number(ex.id)) && !isLegacyDemoExpense(ex)) {
+      expensesMap.set(Number(ex.id), ex);
+    }
+  }
+  const restoredExpenses = Array.from(expensesMap.values()).sort(
+    (a, b) => b.date.localeCompare(a.date) || b.id - a.id
+  );
+
+  const restoredMaintItems =
+    Array.isArray(remote.maintenanceItems) && remote.maintenanceItems.length > 0
+      ? remote.maintenanceItems
+      : localState.maintenanceItems;
+
+  const remoteFuel = remote.fuelConfig;
+  const localFuel = localState.fuelConfig;
+  const restoredFuelConfig: FuelDiagnosticsConfig = {
+    kmPerLiter: Number(remoteFuel?.kmPerLiter || localFuel.kmPerLiter) || 35,
+    fuelPrice: Number(remoteFuel?.fuelPrice || localFuel.fuelPrice) || 5.8,
+    tankCapacityLiters: Number(remoteFuel?.tankCapacityLiters || localFuel.tankCapacityLiters) || 16.1,
+    bikeModelName:
+      remoteFuel?.bikeModelName && remoteFuel.bikeModelName !== 'Minha Moto'
+        ? remoteFuel.bikeModelName
+        : localFuel.bikeModelName || 'Minha Moto',
+    odometerBaseKm:
+      remoteFuel?.odometerBaseKm !== undefined
+        ? Number(remoteFuel.odometerBaseKm) || 0
+        : Number(localFuel.odometerBaseKm) || 0,
+  };
+
+  const restoredHouseholdExpenses: HouseholdExpenseItem[] = Array.isArray(remote.householdExpenses)
+    ? remote.householdExpenses.filter(h => h && !delHouseholdSet.has(String(h.id)))
+    : (localState.householdExpenses || DEFAULT_HOUSEHOLD_EXPENSES).filter(
+        h => h && !delHouseholdSet.has(String(h.id))
+      );
+
+  const restoredBikeExpenses: BikeExpenseItem[] = Array.isArray(remote.bikeExpenses)
+    ? remote.bikeExpenses.filter(b => b && !delBikeSet.has(String(b.id)))
+    : (localState.bikeExpenses || DEFAULT_BIKE_EXPENSES).filter(
+        b => b && !delBikeSet.has(String(b.id))
+      );
+
+  const projMap = new Map<string, ProjectedRevenueItem>();
+  for (const p of remote.projectedRevenues || []) {
+    if (p && !delProjectedSet.has(String(p.id))) {
+      projMap.set(String(p.id), p);
+    }
+  }
+  const restoredProjectedRevenues = Array.from(projMap.values());
+
+  const pkgRestoreMap = new Map<string, PackageRouteEntry>();
+  for (const r of remote.packageRoutes || []) {
+    if (r && !delPackageRouteSet.has(String(r.id))) {
+      pkgRestoreMap.set(String(r.id), r);
+    }
+  }
+  const restoredPackageRoutes = Array.from(pkgRestoreMap.values()).sort(
+    (a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)
+  );
+
+  const appMap = new Map<string, AppDefinition>();
+  for (const a of remote.customApps || []) {
+    if (a && a.id && !delAppSet.has(String(a.id))) appMap.set(String(a.id), a);
+  }
+  const catMap = new Map<string, CategoryDefinition>();
+  for (const c of remote.customCategories || []) {
+    if (c && c.id && !delCategorySet.has(String(c.id))) catMap.set(String(c.id), c);
+  }
+  const shiftMap = new Map<string, ShiftDefinition>();
+  for (const s of remote.customShifts || []) {
+    if (s && s.id && !delShiftSet.has(String(s.id))) shiftMap.set(String(s.id), s);
+  }
+
+  const restoredIcons = Array.from(
+    new Set([...(remote.customIcons || []), ...(localState.customIcons || [])].filter(Boolean))
+  );
+
+  const restoredState: LocalRoomDatabaseState = {
+    ...localState,
+    entries: restoredEntries,
+    expenses: restoredExpenses,
+    householdExpenses: restoredHouseholdExpenses,
+    bikeExpenses: restoredBikeExpenses,
+    projectedRevenues: restoredProjectedRevenues,
+    packageRoutes: restoredPackageRoutes,
+    packageCompanyPresets:
+      Array.isArray(remote.packageCompanyPresets) && remote.packageCompanyPresets.length > 0
+        ? remote.packageCompanyPresets
+        : localState.packageCompanyPresets,
+    maintenanceItems: restoredMaintItems,
+    dailyGoal: Number(remote.dailyGoal ?? localState.dailyGoal ?? 0),
+    weeklyGoal: Number(remote.weeklyGoal ?? localState.weeklyGoal ?? 0),
+    customGoalTarget: Number(remote.customGoalTarget ?? localState.customGoalTarget ?? 0),
+    customGoalDays: Number(remote.customGoalDays || localState.customGoalDays) || 20,
+    customGoalTitle: remote.customGoalTitle || localState.customGoalTitle || 'Meta Personalizada de Ganhos',
+    customGoalMode: (remote.customGoalMode || localState.customGoalMode || 'days') as 'days' | 'date',
+    customGoalTargetDate: remote.customGoalTargetDate || localState.customGoalTargetDate || '',
+    customGoalScope: (remote.customGoalScope || localState.customGoalScope || 'month') as 'month' | 'all',
+    maintenanceNotificationsEnabled:
+      typeof remote.maintenanceNotificationsEnabled === 'boolean'
+        ? remote.maintenanceNotificationsEnabled
+        : localState.maintenanceNotificationsEnabled ?? true,
+    fuelConfig: restoredFuelConfig,
+    financialPlan: {
+      ...DEFAULT_FINANCIAL_PLAN,
+      ...(remote.financialPlan || localState.financialPlan || {}),
+    },
+    customApps: Array.from(appMap.values()),
+    customCategories: Array.from(catMap.values()),
+    customIcons: restoredIcons,
+    customShifts: Array.from(shiftMap.values()),
+    appOverrides: remote.appOverrides || localState.appOverrides || {},
+    shiftOverrides: remote.shiftOverrides || localState.shiftOverrides || {},
+    deletedCategoryIds,
+    deletedShiftIds,
+    deletedAppIds,
+    deletedEntryIds,
+    deletedExpenseIds,
+    deletedBikeExpenseIds,
+    deletedHouseholdExpenseIds,
+    deletedProjectedRevenueIds,
+    deletedPackageRouteIds,
+    lastSyncedAt: isoNow,
+  };
+
+  const syncRes = await runWorkManagerCloudSync(restoredState, userEmail, false, false);
+  const ridesKm = restoredState.entries.reduce((s, e) => s + Number(e.km || 0), 0);
+  const totalKm = (Number(restoredState.fuelConfig?.odometerBaseKm) || 0) + ridesKm;
+
+  return {
+    success: true,
+    foundRemoteData: true,
+    status: syncRes.success ? 'Dados Restaurados e Sincronizados da Nuvem' : 'Dados Restaurados da Nuvem',
+    timestamp: syncRes.timestamp || nowStr,
+    mergedState: restoredState,
+    stats: {
+      entries: restoredState.entries.length,
+      expenses: restoredState.expenses.length,
+      maintCards: restoredState.maintenanceItems.length,
       totalKm,
     },
   };
@@ -2490,11 +2920,23 @@ export function importCloudBackupCode(
       if (ex && !isLegacyDemoExpense(ex)) expensesMap.set(Number(ex.id), ex);
     }
 
+    const pkgBackupMap = new Map<string, PackageRouteEntry>();
+    for (const r of [...(currentState.packageRoutes || []), ...(incoming.packageRoutes || [])]) {
+      if (r && r.id) pkgBackupMap.set(String(r.id), r);
+    }
+
     const merged: LocalRoomDatabaseState = {
       ...currentState,
       ...incoming,
       entries: Array.from(entriesMap.values()).sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id),
       expenses: Array.from(expensesMap.values()).sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id),
+      packageRoutes: Array.from(pkgBackupMap.values()).sort(
+        (a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)
+      ),
+      packageCompanyPresets:
+        Array.isArray(incoming.packageCompanyPresets) && incoming.packageCompanyPresets.length > 0
+          ? incoming.packageCompanyPresets
+          : currentState.packageCompanyPresets,
       fuelConfig: incoming.fuelConfig || currentState.fuelConfig,
       maintenanceItems:
         Array.isArray(incoming.maintenanceItems) && incoming.maintenanceItems.length > 0
