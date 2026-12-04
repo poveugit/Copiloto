@@ -80,6 +80,7 @@ export interface PackageRouteEntry {
   bonusReason?: string;
   baseAmount: number; // deliveredPackages * ratePerPackage
   totalAmount: number; // baseAmount + bonusAmount
+  routeKm?: number;
   notes?: string;
   linkedEntryId?: number;
   createdAt: string;

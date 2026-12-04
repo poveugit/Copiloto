@@ -4045,7 +4045,7 @@ export default function App() {
                 date: route.date,
                 app: appLabel,
                 revenue: route.totalAmount,
-                km: options.routeKm && options.routeKm > 0 ? options.routeKm : e.km,
+                km: options.routeKm !== undefined && options.routeKm > 0 ? options.routeKm : e.km,
               }
             : e
         );
@@ -8421,10 +8421,10 @@ export default function App() {
                         </div>
                         <div>
                           <div className="text-xs font-black leading-tight text-[#FF6A1A]">
-                            Flex · Pacotes & Rotas do Dia
+                            Entregas Flex
                           </div>
                           <div className={`text-[10px] mt-0.5 leading-tight ${mutedText}`}>
-                            Carregados, entregues, valor por pacote e bônus
+                            Carregados, entregues, valor por entrega e bônus
                           </div>
                         </div>
                       </div>
@@ -15094,6 +15094,7 @@ export default function App() {
             routes={dbState.packageRoutes || []}
             companyPresets={dbState.packageCompanyPresets}
             onUpdateCompanyPresets={handleUpdatePackageCompanyPresets}
+            currentOdometer={totals.baseTotalKm}
             courierName={currentUser?.name}
             bikeModel={dbState.fuelConfig?.bikeModelName}
             onSaveRoute={handleSavePackageRoute}
@@ -16899,8 +16900,8 @@ export default function App() {
                   },
                   {
                     id: 'pacotes',
-                    title: 'Adicionar Pacotes',
-                    subtitle: 'Flex, entregues e bônus',
+                    title: 'Entregas Flex',
+                    subtitle: 'Entregas, bônus e KM do dia',
                     icon: Package,
                     badgeClass: 'bg-amber-500/15 border-amber-500/35 text-amber-400',
                     hoverBorder: 'hover:border-amber-500/60',
@@ -21104,6 +21105,7 @@ export default function App() {
         routes={dbState.packageRoutes || []}
         companyPresets={dbState.packageCompanyPresets}
         onUpdateCompanyPresets={handleUpdatePackageCompanyPresets}
+        currentOdometer={totals.baseTotalKm}
         onClose={() => setShowPackageRouteModal(false)}
         onSaveRoute={handleSavePackageRoute}
       />

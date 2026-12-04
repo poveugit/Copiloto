@@ -22,12 +22,14 @@ import {
   RotateCcw,
   MessageCircle,
   CheckCircle2,
+  Calculator,
 } from 'lucide-react';
 import {
   DEFAULT_PACKAGE_COMPANY_PRESETS,
   PackageBonusType,
   PackageRouteEntry,
 } from '../services/supabaseSync';
+import { QuickCalculatorModal } from './QuickCalculatorModal';
 
 export interface PackageRouteModalProps {
   isOpen: boolean;
@@ -35,6 +37,7 @@ export interface PackageRouteModalProps {
   routes: PackageRouteEntry[];
   companyPresets?: string[];
   onUpdateCompanyPresets?: (nextPresets: string[]) => void | Promise<void>;
+  currentOdometer?: number;
   initialItem?: PackageRouteEntry | null;
   duplicateFrom?: PackageRouteEntry | null;
   onClose: () => void;
@@ -50,6 +53,7 @@ interface PacotesScreenProps {
   routes: PackageRouteEntry[];
   companyPresets?: string[];
   onUpdateCompanyPresets?: (nextPresets: string[]) => void | Promise<void>;
+  currentOdometer?: number;
   courierName?: string;
   bikeModel?: string;
   onSaveRoute: (
@@ -206,6 +210,7 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
   routes,
   companyPresets,
   onUpdateCompanyPresets,
+  currentOdometer,
   initialItem,
   duplicateFrom,
   onClose,
@@ -227,6 +232,7 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
   const [notes, setNotes] = useState<string>('');
   const [syncToDashboard, setSyncToDashboard] = useState<boolean>(false);
   const [routeKmStr, setRouteKmStr] = useState<string>('');
+  const [showKmCalcModal, setShowKmCalcModal] = useState<boolean>(false);
   const [formError, setFormError] = useState<string>('');
 
   // Editable company presets state
@@ -270,6 +276,7 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
     setEditingCompanyIdx(null);
     setEditingCompanyDraft('');
     setCompanyEditError('');
+    setShowKmCalcModal(false);
 
     if (initialItem) {
       setEditingId(initialItem.id);
@@ -286,7 +293,7 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
       setBonusReason(initialItem.bonusReason || '');
       setNotes(initialItem.notes || '');
       setSyncToDashboard(Boolean(initialItem.linkedEntryId));
-      setRouteKmStr('');
+      setRouteKmStr(initialItem.routeKm && initialItem.routeKm > 0 ? String(initialItem.routeKm) : '');
       setFormError('');
       return;
     }
@@ -500,6 +507,7 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
     const existing = editingId ? routes.find(r => r.id === editingId) : undefined;
     const nowIso = new Date().toISOString();
     const resolvedLoaded = formLoaded > 0 ? formLoaded : formDelivered + formFailed;
+    const parsedKm = Math.max(0, Math.round(parseDecimalInput(routeKmStr) * 100) / 100);
 
     const payload: PackageRouteEntry = {
       id: editingId || `pkg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -516,6 +524,7 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
       bonusReason: hasBonus ? bonusReason.trim() || undefined : undefined,
       baseAmount: formBaseAmount,
       totalAmount: formTotalAmount,
+      routeKm: parsedKm > 0 ? parsedKm : undefined,
       notes: notes.trim() || undefined,
       linkedEntryId: syncToDashboard ? linkedEntryId : undefined,
       createdAt: existing?.createdAt || nowIso,
@@ -530,12 +539,19 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
 
     await onSaveRoute(payload, {
       syncToDashboard,
-      routeKm: parseDecimalInput(routeKmStr),
+      routeKm: parsedKm,
     });
 
     onSaved?.(formDate);
     onClose();
   };
+
+  const resolvedBaseOdometer =
+    currentOdometer !== undefined && Number.isFinite(currentOdometer)
+      ? editingId && initialItem?.linkedEntryId && Number(initialItem?.routeKm) > 0
+        ? Math.max(0, currentOdometer - Number(initialItem.routeKm))
+        : currentOdometer
+      : undefined;
 
   return (
     <div
@@ -545,12 +561,13 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
       <div
         onClick={e => e.stopPropagation()}
         className={`w-full max-w-xl rounded-t-3xl sm:rounded-3xl p-4 sm:p-6 max-h-[92vh] overflow-y-auto ${modalSurface}`}
+        style={{ paddingBottom: 'calc(5rem + env(safe-area-inset-bottom, 0px))' }}
       >
         <div className={`flex items-center justify-between gap-3 pb-3 border-b ${dividerBorder}`}>
           <div className="flex items-center gap-2">
             <Package className="w-5 h-5 text-[#FF6A1A]" />
             <h2 className="text-base sm:text-lg font-black">
-              {editingId ? 'Editar Rota de Pacotes' : 'Registrar Pacotes do Dia'}
+              {editingId ? 'Editar Entrega Flex' : 'Entregas Flex'}
             </h2>
           </div>
           <button
@@ -981,6 +998,50 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
             )}
           </div>
 
+          {/* KM Rodados no Dia + Calculadora pelo Odômetro */}
+          <div className={`rounded-2xl p-3.5 sm:p-4 border ${dividerBorder} flex flex-col gap-2`}>
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-black uppercase tracking-wider">
+                KM Rodados no Dia
+              </label>
+              <button
+                type="button"
+                onClick={() => setShowKmCalcModal(true)}
+                className="text-[11px] font-bold text-[#FF6A1A] hover:underline flex items-center gap-1 cursor-pointer shrink-0"
+                title="Abrir calculadora com odômetro da moto"
+              >
+                <Calculator className="w-3.5 h-3.5" />
+                <span>Calcular pelo Odômetro</span>
+              </button>
+            </div>
+            <div className="flex items-stretch gap-2 min-w-0">
+              <input
+                type="number"
+                step="0.1"
+                min="0"
+                value={routeKmStr}
+                onChange={e => setRouteKmStr(e.target.value)}
+                placeholder="Ex: 65"
+                className={`flex-1 min-w-0 w-full min-h-[44px] px-3 py-2 rounded-xl text-sm font-bold tabular-nums outline-none ${inputSurface}`}
+              />
+              <button
+                type="button"
+                onClick={() => setShowKmCalcModal(true)}
+                className={`px-3 rounded-xl border ${dividerBorder} hover:border-[#FF6A1A] hover:bg-[#FF6A1A]/10 text-[#FF6A1A] cursor-pointer transition-colors shrink-0 flex items-center justify-center gap-1.5`}
+                title="Calcular KM Rodados pelo Odômetro"
+                aria-label="Calcular KM Rodados pelo Odômetro"
+              >
+                <Calculator className="w-4 h-4" />
+                <span className="text-xs font-black hidden sm:inline">Calc / Odômetro</span>
+              </button>
+            </div>
+            {resolvedBaseOdometer !== undefined && (
+              <div className={`text-[11px] font-semibold tabular-nums ${mutedText}`}>
+                Odômetro atual da moto: <strong>{Math.round(resolvedBaseOdometer).toLocaleString('pt-BR')} km</strong> · Toque na calculadora para digitar o odômetro do painel
+              </div>
+            )}
+          </div>
+
           {/* Resumo Total */}
           <div className="rounded-2xl p-4 border border-[#FF6A1A]/40 flex items-center justify-between gap-3">
             <div>
@@ -1020,22 +1081,6 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
                 />
               </button>
             </div>
-
-            {syncToDashboard && !linkedEntryId && (
-              <div>
-                <label className={`block text-[11px] font-bold mb-1 ${mutedText}`}>
-                  KM rodados nesta rota (opcional, para o Painel/Moto)
-                </label>
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  value={routeKmStr}
-                  onChange={e => setRouteKmStr(e.target.value)}
-                  placeholder="Ex: 65"
-                  className={`w-full min-h-[40px] px-3 py-2 rounded-xl text-xs tabular-nums outline-none ${inputSurface}`}
-                />
-              </div>
-            )}
           </div>
 
           {/* Observações */}
@@ -1063,11 +1108,22 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
               className="flex-[2] min-h-[46px] px-4 py-2.5 rounded-xl bg-[#FF6A1A] hover:bg-[#e85b10] text-white text-xs sm:text-sm font-black flex items-center justify-center gap-2 cursor-pointer"
             >
               <Check className="w-4 h-4" />
-              <span>{editingId ? 'Salvar Alterações' : 'Salvar Rota'}</span>
+              <span>{editingId ? 'Salvar Alterações' : 'Salvar Entrega Flex'}</span>
             </button>
           </div>
         </form>
       </div>
+
+      <QuickCalculatorModal
+        isOpen={showKmCalcModal}
+        title="KM Rodados no Dia"
+        initialValue={routeKmStr}
+        unit="km"
+        currentOdometer={resolvedBaseOdometer}
+        onClose={() => setShowKmCalcModal(false)}
+        onApply={val => setRouteKmStr(val)}
+        isDark={isDark}
+      />
     </div>
   );
 };
@@ -1929,6 +1985,7 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
   routes,
   companyPresets,
   onUpdateCompanyPresets,
+  currentOdometer,
   courierName,
   bikeModel,
   onSaveRoute,
@@ -2049,10 +2106,10 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
         <div>
           <h1 className="text-xl sm:text-2xl font-black tracking-tight flex items-center gap-2">
             <Package className="w-6 h-6 text-[#FF6A1A] shrink-0" />
-            <span>Flex · Pacotes & Rotas do Dia</span>
+            <span>Entregas Flex</span>
           </h1>
           <p className={`text-xs sm:text-sm mt-0.5 ${mutedText}`}>
-            Registre pacotes carregados, entregues, sem sucesso, valor por pacote e bônus de rota.
+            Registre entregas carregadas, concluídas, sem sucesso, valor por entrega, KM do dia e bônus de rota.
           </p>
         </div>
 
@@ -2250,8 +2307,8 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
           <div className="max-w-md">
             <h2 className="text-base font-black">
               {routes.length === 0
-                ? 'Nenhuma rota de pacotes registrada ainda'
-                : 'Nenhuma rota encontrada neste filtro'}
+                ? 'Nenhuma entrega Flex registrada ainda'
+                : 'Nenhuma entrega encontrada neste filtro'}
             </h2>
             <p className={`text-xs sm:text-sm mt-1 ${mutedText}`}>
               Lance quantos pacotes carregou no dia (ex: 100), quantos entregou (ex: 90), quantos ficaram sem sucesso (ex: 10), defina o valor pago por pacote naquele dia e adicione bônus se houver.
@@ -2306,6 +2363,14 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
                         <Calendar className="w-3.5 h-3.5 shrink-0" />
                         {formatDatePt(item.date)}
                       </span>
+                      {item.routeKm && item.routeKm > 0 ? (
+                        <>
+                          <span className={`text-xs ${mutedText}`}>·</span>
+                          <span className="text-xs font-bold tabular-nums text-[#FF6A1A]">
+                            {item.routeKm.toLocaleString('pt-BR')} km
+                          </span>
+                        </>
+                      ) : null}
                       {item.linkedEntryId && (
                         <>
                           <span className={`text-xs ${mutedText}`}>·</span>
@@ -2456,6 +2521,7 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
         routes={routes}
         companyPresets={companyPresets}
         onUpdateCompanyPresets={onUpdateCompanyPresets}
+        currentOdometer={currentOdometer}
         initialItem={editingItem}
         duplicateFrom={duplicateFromItem}
         onClose={() => setIsFormOpen(false)}
