@@ -286,6 +286,11 @@
     display: none !important;
   }
 
+  /* When FlexReportModal is mounted via portal as sibling of #root, hide #root during print */
+  body:has(> .flex-modal-overlay) > #root {
+    display: none !important;
+  }
+
   /* De-frame the modal overlay */
   .mei-modal-overlay,
   .flex-modal-overlay {

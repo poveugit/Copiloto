@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { Capacitor } from '@capacitor/core';
 import {
   Package,
   PackageCheck,
@@ -17,12 +19,12 @@ import {
   TrendingUp,
   FileText,
   Share2,
-  Download,
   Printer,
   RotateCcw,
-  MessageCircle,
   CheckCircle2,
   Calculator,
+  ArrowRightLeft,
+  ArrowRight,
 } from 'lucide-react';
 import {
   DEFAULT_PACKAGE_COMPANY_PRESETS,
@@ -30,6 +32,12 @@ import {
   PackageRouteEntry,
 } from '../services/supabaseSync';
 import { QuickCalculatorModal } from './QuickCalculatorModal';
+import { buildFlexReportPdf } from '../utils/flexReportPdf';
+
+export interface PackageRouteBatchItem {
+  route: PackageRouteEntry;
+  options?: { syncToDashboard: boolean; routeKm?: number };
+}
 
 export interface PackageRouteModalProps {
   isOpen: boolean;
@@ -45,6 +53,7 @@ export interface PackageRouteModalProps {
     route: PackageRouteEntry,
     options: { syncToDashboard: boolean; routeKm?: number }
   ) => void | Promise<void>;
+  onSaveRoutesBatch?: (items: PackageRouteBatchItem[]) => void | Promise<void>;
   onSaved?: (savedDate: string) => void;
 }
 
@@ -60,6 +69,7 @@ interface PacotesScreenProps {
     route: PackageRouteEntry,
     options: { syncToDashboard: boolean; routeKm?: number }
   ) => void | Promise<void>;
+  onSaveRoutesBatch?: (items: PackageRouteBatchItem[]) => void | Promise<void>;
   onDeleteRoute: (routeId: string) => void | Promise<void>;
 }
 
@@ -204,6 +214,22 @@ function escapeHtml(raw: string): string {
     .replace(/"/g, '&quot;');
 }
 
+function diffDaysLocalYmd(fromYmd: string, toYmd: string): number {
+  const mA = /^(\d{4})-(\d{2})-(\d{2})/.exec(fromYmd);
+  const mB = /^(\d{4})-(\d{2})-(\d{2})/.exec(toYmd);
+  if (!mA || !mB) return 0;
+  const tA = new Date(Number(mA[1]), Number(mA[2]) - 1, Number(mA[3]), 12, 0, 0).getTime();
+  const tB = new Date(Number(mB[1]), Number(mB[2]) - 1, Number(mB[3]), 12, 0, 0).getTime();
+  return Math.round((tB - tA) / 86400000);
+}
+
+interface PendingTransferState {
+  targetPayload: PackageRouteEntry;
+  targetOptions: { syncToDashboard: boolean; routeKm?: number };
+  extraPackages: number;
+  candidates: PackageRouteEntry[];
+}
+
 export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
   isOpen,
   isDark,
@@ -215,6 +241,7 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
   duplicateFrom,
   onClose,
   onSaveRoute,
+  onSaveRoutesBatch,
   onSaved,
 }) => {
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -234,6 +261,9 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
   const [routeKmStr, setRouteKmStr] = useState<string>('');
   const [showKmCalcModal, setShowKmCalcModal] = useState<boolean>(false);
   const [formError, setFormError] = useState<string>('');
+  const [pendingTransfer, setPendingTransfer] = useState<PendingTransferState | null>(null);
+  const [transferAllocations, setTransferAllocations] = useState<Record<string, number>>({});
+  const [isSavingTransfer, setIsSavingTransfer] = useState<boolean>(false);
 
   // Editable company presets state
   const resolvedInitialPresets = useMemo(() => {
@@ -277,6 +307,9 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
     setEditingCompanyDraft('');
     setCompanyEditError('');
     setShowKmCalcModal(false);
+    setPendingTransfer(null);
+    setTransferAllocations({});
+    setIsSavingTransfer(false);
 
     if (initialItem) {
       setEditingId(initialItem.id);
@@ -448,8 +481,10 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
       : Math.round(formBonusValue * 100) / 100
     : 0;
   const formTotalAmount = Math.round((formBaseAmount + formBonusAmount) * 100) / 100;
+  const formExtraDelivered =
+    formLoaded > 0 && formDelivered > formLoaded ? formDelivered - formLoaded : 0;
   const formDenominator = formLoaded > 0 ? formLoaded : formDelivered + formFailed;
-  const formSuccessPct = formDenominator > 0 ? Math.min(100, (formDelivered / formDenominator) * 100) : 0;
+  const formSuccessPct = formDenominator > 0 ? (formDelivered / formDenominator) * 100 : 0;
 
   const handleLoadedChange = (raw: string) => {
     const clean = raw.replace(/[^\d]/g, '');
@@ -459,6 +494,8 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
       const currDeliv = parseInt(deliveredStr, 10) || 0;
       if (nextLoaded >= currDeliv) {
         setFailedStr(String(nextLoaded - currDeliv));
+      } else {
+        setFailedStr('0');
       }
     }
   };
@@ -489,6 +526,15 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
     }
   };
 
+  const commitSaveSingleRoute = async (
+    payload: PackageRouteEntry,
+    options: { syncToDashboard: boolean; routeKm?: number }
+  ) => {
+    await onSaveRoute(payload, options);
+    onSaved?.(payload.date);
+    onClose();
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!formDate) {
@@ -497,10 +543,6 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
     }
     if (formLoaded === 0 && formDelivered === 0 && formFailed === 0) {
       setFormError('Informe a quantidade de pacotes carregados ou entregues.');
-      return;
-    }
-    if (formLoaded > 0 && formDelivered > formLoaded) {
-      setFormError('Pacotes entregues não podem ultrapassar o total de pacotes carregados.');
       return;
     }
 
@@ -537,13 +579,159 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
       // ignore storage errors
     }
 
-    await onSaveRoute(payload, {
+    const saveOptions = {
       syncToDashboard,
       routeKm: parsedKm,
-    });
+    };
 
-    onSaved?.(formDate);
-    onClose();
+    // Quando entregues > carregados, abre o modal para transferir pacotes "Sem Sucesso" de outro dia
+    if (formLoaded > 0 && formDelivered > formLoaded) {
+      const extraPackages = formDelivered - formLoaded;
+      const targetCompany = payload.routeName.trim().toLowerCase();
+      const candidates = routes
+        .filter(r => r.id !== payload.id && (Number(r.failedPackages) || 0) > 0)
+        .sort((a, b) => {
+          const aPrior = a.date < payload.date ? 0 : a.date === payload.date ? 1 : 2;
+          const bPrior = b.date < payload.date ? 0 : b.date === payload.date ? 1 : 2;
+          if (aPrior !== bPrior) return aPrior - bPrior;
+
+          const aDist = Math.abs(diffDaysLocalYmd(a.date, payload.date));
+          const bDist = Math.abs(diffDaysLocalYmd(b.date, payload.date));
+          if (aDist !== bDist) return aDist - bDist;
+
+          const aSameCo = (a.routeName || '').trim().toLowerCase() === targetCompany ? 0 : 1;
+          const bSameCo = (b.routeName || '').trim().toLowerCase() === targetCompany ? 0 : 1;
+          return aSameCo - bSameCo;
+        });
+
+      const initialAlloc: Record<string, number> = {};
+      let remaining = extraPackages;
+      for (const c of candidates) {
+        if (remaining <= 0) {
+          initialAlloc[c.id] = 0;
+          continue;
+        }
+        const avail = Math.max(0, Number(c.failedPackages) || 0);
+        const take = Math.min(avail, remaining);
+        initialAlloc[c.id] = take;
+        remaining -= take;
+      }
+
+      setTransferAllocations(initialAlloc);
+      setPendingTransfer({
+        targetPayload: payload,
+        targetOptions: saveOptions,
+        extraPackages,
+        candidates,
+      });
+      return;
+    }
+
+    await commitSaveSingleRoute(payload, saveOptions);
+  };
+
+  const totalAllocatedTransfer = pendingTransfer
+    ? pendingTransfer.candidates.reduce(
+        (sum, c) => sum + (Number(transferAllocations[c.id]) || 0),
+        0
+      )
+    : 0;
+
+  const setCandidateAllocation = (candidate: PackageRouteEntry, requestedQty: number) => {
+    if (!pendingTransfer) return;
+    const maxAvail = Math.max(0, Number(candidate.failedPackages) || 0);
+    const otherSum = pendingTransfer.candidates.reduce(
+      (sum, c) => (c.id === candidate.id ? sum : sum + (Number(transferAllocations[c.id]) || 0)),
+      0
+    );
+    const maxByExtra = Math.max(0, pendingTransfer.extraPackages - otherSum);
+    const clamped = Math.max(0, Math.min(maxAvail, maxByExtra, Math.floor(requestedQty) || 0));
+    setTransferAllocations(prev => ({
+      ...prev,
+      [candidate.id]: clamped,
+    }));
+  };
+
+  const handleConfirmTransferAndSave = async () => {
+    if (!pendingTransfer || isSavingTransfer) return;
+    const { targetPayload, targetOptions, candidates } = pendingTransfer;
+    if (totalAllocatedTransfer <= 0) {
+      await commitSaveSingleRoute(targetPayload, targetOptions);
+      return;
+    }
+
+    setIsSavingTransfer(true);
+    try {
+      const nowIso = new Date().toISOString();
+      const targetDateShort = formatShortBr(targetPayload.date);
+      const sourceUpdates: PackageRouteEntry[] = [];
+      const transferredSourceLabels: string[] = [];
+
+      for (const src of candidates) {
+        const qty = Number(transferAllocations[src.id]) || 0;
+        if (qty <= 0) continue;
+
+        const oldFailed = Math.max(0, Number(src.failedPackages) || 0);
+        const oldLoaded = Math.max(0, Number(src.loadedPackages) || 0);
+        const oldDelivered = Math.max(0, Number(src.deliveredPackages) || 0);
+        const nextFailed = Math.max(0, oldFailed - qty);
+        const nextLoaded = Math.max(oldDelivered, oldLoaded - qty);
+        const transferOutNote = `${qty} ${qty === 1 ? 'pct sem sucesso transferido' : 'pcts sem sucesso transferidos'} p/ ${targetDateShort}`;
+        const nextSrcNotes = src.notes
+          ? src.notes.includes(transferOutNote)
+            ? src.notes
+            : `${src.notes} · ${transferOutNote}`
+          : transferOutNote;
+
+        sourceUpdates.push({
+          ...src,
+          loadedPackages: nextLoaded,
+          failedPackages: nextFailed,
+          notes: nextSrcNotes,
+          updatedAt: nowIso,
+        });
+        transferredSourceLabels.push(`${qty} de ${formatShortBr(src.date)}`);
+      }
+
+      const transferInNote = `Recebeu +${totalAllocatedTransfer} ${totalAllocatedTransfer === 1 ? 'pct' : 'pcts'} sem sucesso (${transferredSourceLabels.join(', ')})`;
+      const nextTargetNotes = targetPayload.notes
+        ? targetPayload.notes.includes(transferInNote)
+          ? targetPayload.notes
+          : `${targetPayload.notes} · ${transferInNote}`
+        : transferInNote;
+
+      const updatedTarget: PackageRouteEntry = {
+        ...targetPayload,
+        loadedPackages: targetPayload.loadedPackages + totalAllocatedTransfer,
+        notes: nextTargetNotes,
+        updatedAt: nowIso,
+      };
+
+      const batchItems: PackageRouteBatchItem[] = [
+        ...sourceUpdates.map(src => ({ route: src })),
+        { route: updatedTarget, options: targetOptions },
+      ];
+
+      if (onSaveRoutesBatch) {
+        await onSaveRoutesBatch(batchItems);
+      } else {
+        for (const item of batchItems) {
+          await onSaveRoute(
+            item.route,
+            item.options || {
+              syncToDashboard: Boolean(item.route.linkedEntryId),
+              routeKm: item.route.routeKm,
+            }
+          );
+        }
+      }
+
+      setPendingTransfer(null);
+      onSaved?.(updatedTarget.date);
+      onClose();
+    } finally {
+      setIsSavingTransfer(false);
+    }
   };
 
   const resolvedBaseOdometer =
@@ -790,11 +978,17 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
           </div>
 
           {/* Pacotes Carregados / Entregues / Sem Sucesso */}
-          <div className={`rounded-2xl p-3.5 sm:p-4 border ${dividerBorder} flex flex-col gap-3`}>
-            <div className="flex items-center justify-between gap-2">
+          <div className={`rounded-2xl p-3.5 sm:p-4 border ${formExtraDelivered > 0 ? 'border-sky-500/50' : dividerBorder} flex flex-col gap-3`}>
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-xs font-black uppercase tracking-wider">Contagem de Pacotes</span>
-              <span className="text-xs font-bold tabular-nums text-emerald-400">
-                Aproveitamento: {formSuccessPct.toFixed(1)}%
+              <span
+                className={`text-xs font-bold tabular-nums ${
+                  formExtraDelivered > 0 ? 'text-sky-400' : 'text-emerald-400'
+                }`}
+              >
+                {formExtraDelivered > 0
+                  ? `Aproveitamento: ${formSuccessPct.toFixed(0)}% (+${formExtraDelivered} a mais)`
+                  : `Aproveitamento: ${formSuccessPct.toFixed(1)}%`}
               </span>
             </div>
 
@@ -835,6 +1029,17 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
                 />
               </div>
             </div>
+
+            {formExtraDelivered > 0 && (
+              <div className="rounded-xl p-2.5 border border-sky-500/35 text-xs text-sky-400 flex items-start gap-2">
+                <ArrowRightLeft className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>
+                  Você lançou <strong className="tabular-nums">{formExtraDelivered}</strong>{' '}
+                  {formExtraDelivered === 1 ? 'pacote entregue a mais' : 'pacotes entregues a mais'} que os{' '}
+                  <strong className="tabular-nums">{formLoaded}</strong> carregados. Ao salvar, você poderá transferir pacotes sem sucesso de outro dia.
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Valor por pacote */}
@@ -1124,6 +1329,245 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
         onApply={val => setRouteKmStr(val)}
         isDark={isDark}
       />
+
+      {pendingTransfer && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => !isSavingTransfer && setPendingTransfer(null)}
+        >
+          <div
+            onClick={e => e.stopPropagation()}
+            className={`w-full max-w-lg rounded-t-3xl sm:rounded-3xl p-4 sm:p-6 max-h-[90vh] overflow-y-auto flex flex-col gap-4 ${modalSurface}`}
+          >
+            <div className={`flex items-center justify-between gap-3 pb-3 border-b ${dividerBorder}`}>
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl border border-sky-500/40 flex items-center justify-center text-sky-400 shrink-0">
+                  <ArrowRightLeft className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <h3 className="text-sm sm:text-base font-black truncate">
+                    Transferir Pacotes Sem Sucesso
+                  </h3>
+                  <p className={`text-[11px] sm:text-xs ${mutedText}`}>
+                    Transfira pacotes pendentes de outro dia para completar o saldo de entregas
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                disabled={isSavingTransfer}
+                onClick={() => setPendingTransfer(null)}
+                aria-label="Voltar para edição"
+                className={`min-h-[38px] min-w-[38px] rounded-xl border flex items-center justify-center cursor-pointer shrink-0 ${dividerBorder}`}
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            {/* Resumo do dia de destino (onde teve pacotes entregues a mais) */}
+            <div className="rounded-2xl p-3.5 border border-[#FF6A1A]/40 flex flex-col gap-1.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-xs font-black text-[#FF6A1A]">
+                  Dia destino: {formatDatePt(pendingTransfer.targetPayload.date)}
+                </span>
+                <span className="text-xs font-bold tabular-nums text-sky-400">
+                  +{pendingTransfer.extraPackages}{' '}
+                  {pendingTransfer.extraPackages === 1 ? 'pacote a mais' : 'pacotes a mais'}
+                </span>
+              </div>
+              <div className={`text-xs tabular-nums ${mutedText}`}>
+                {pendingTransfer.targetPayload.routeName} · Carregados:{' '}
+                <strong className={isDark ? 'text-slate-100' : 'text-slate-900'}>
+                  {pendingTransfer.targetPayload.loadedPackages}
+                </strong>{' '}
+                · Entregues:{' '}
+                <strong className="text-emerald-400">
+                  {pendingTransfer.targetPayload.deliveredPackages}
+                </strong>
+              </div>
+            </div>
+
+            {pendingTransfer.candidates.length === 0 ? (
+              <div className={`rounded-2xl p-4 border text-xs leading-relaxed ${dividerBorder} ${mutedText}`}>
+                Nenhuma outra rota possui pacotes <strong>Sem Sucesso</strong> pendentes para transferir. Você pode salvar este dia normalmente com{' '}
+                <strong className="tabular-nums">
+                  {pendingTransfer.targetPayload.deliveredPackages}
+                </strong>{' '}
+                entregues.
+              </div>
+            ) : (
+              <>
+                <div className="flex flex-col gap-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={`text-[11px] font-bold uppercase tracking-wider ${mutedText}`}>
+                      Rotas com pacotes Sem Sucesso
+                    </span>
+                    <span className="text-xs font-bold tabular-nums text-sky-400">
+                      Selecionado: {totalAllocatedTransfer} / {pendingTransfer.extraPackages}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-col gap-2 max-h-60 overflow-y-auto pr-0.5">
+                    {pendingTransfer.candidates.map(cand => {
+                      const availFailed = Math.max(0, Number(cand.failedPackages) || 0);
+                      const qty = Number(transferAllocations[cand.id]) || 0;
+                      const isPrevious = cand.date < pendingTransfer.targetPayload.date;
+                      const sameCompany =
+                        (cand.routeName || '').trim().toLowerCase() ===
+                        pendingTransfer.targetPayload.routeName.trim().toLowerCase();
+                      const otherSum = totalAllocatedTransfer - qty;
+                      const maxSelectable = Math.min(
+                        availFailed,
+                        Math.max(0, pendingTransfer.extraPackages - otherSum)
+                      );
+
+                      return (
+                        <div
+                          key={cand.id}
+                          className={`rounded-2xl p-3 border flex flex-col gap-2.5 transition-colors ${
+                            qty > 0 ? 'border-sky-500/60' : dividerBorder
+                          }`}
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0">
+                              <div className="text-xs sm:text-sm font-black truncate">
+                                {cand.routeName} · {formatDatePt(cand.date)}
+                              </div>
+                              <div className={`text-[11px] tabular-nums mt-0.5 ${mutedText}`}>
+                                Carregados: {cand.loadedPackages} · Entregues: {cand.deliveredPackages} ·{' '}
+                                <span className="text-rose-400 font-bold">
+                                  Sem Sucesso: {availFailed}
+                                </span>
+                                {isPrevious ? ' · Dia anterior' : ''}
+                                {sameCompany ? ' · Mesma empresa' : ''}
+                              </div>
+                            </div>
+
+                            {maxSelectable > 0 && qty < maxSelectable && (
+                              <button
+                                type="button"
+                                onClick={() => setCandidateAllocation(cand, maxSelectable)}
+                                className="min-h-[30px] px-2.5 py-1 rounded-lg border border-sky-500/50 text-sky-400 text-[11px] font-bold cursor-pointer whitespace-nowrap shrink-0"
+                              >
+                                Usar {maxSelectable}
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2">
+                            <span className={`text-xs font-semibold ${mutedText}`}>
+                              Transferir para {formatShortBr(pendingTransfer.targetPayload.date)}:
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setCandidateAllocation(cand, qty - 1)}
+                                disabled={qty <= 0}
+                                className={`min-h-[36px] min-w-[36px] rounded-xl border text-sm font-black flex items-center justify-center cursor-pointer disabled:opacity-40 ${dividerBorder}`}
+                              >
+                                -
+                              </button>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                value={String(qty)}
+                                onChange={e =>
+                                  setCandidateAllocation(cand, parseNonNegInt(e.target.value))
+                                }
+                                className={`w-14 min-h-[36px] px-2 py-1 rounded-xl text-center text-sm font-black tabular-nums outline-none ${inputSurface}`}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setCandidateAllocation(cand, qty + 1)}
+                                disabled={qty >= maxSelectable}
+                                className={`min-h-[36px] min-w-[36px] rounded-xl border text-sm font-black flex items-center justify-center cursor-pointer disabled:opacity-40 ${dividerBorder}`}
+                              >
+                                +
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Live Preview */}
+                {totalAllocatedTransfer > 0 && (
+                  <div className={`rounded-2xl p-3 border text-xs flex flex-col gap-1.5 ${dividerBorder}`}>
+                    <div className="font-black text-emerald-400">
+                      Prévia após transferência ({totalAllocatedTransfer}{' '}
+                      {totalAllocatedTransfer === 1 ? 'pacote' : 'pacotes'}):
+                    </div>
+                    {pendingTransfer.candidates.map(cand => {
+                      const q = Number(transferAllocations[cand.id]) || 0;
+                      if (q <= 0) return null;
+                      const nextSrcFailed = Math.max(0, cand.failedPackages - q);
+                      const nextSrcLoaded = Math.max(cand.deliveredPackages, cand.loadedPackages - q);
+                      return (
+                        <div key={cand.id} className={`flex items-center gap-1.5 flex-wrap tabular-nums ${mutedText}`}>
+                          <strong className={isDark ? 'text-slate-200' : 'text-slate-800'}>
+                            {formatShortBr(cand.date)}:
+                          </strong>
+                          <span>Sem Sucesso {cand.failedPackages}</span>
+                          <ArrowRight className="w-3 h-3 text-[#FF6A1A]" />
+                          <strong className="text-emerald-400">{nextSrcFailed}</strong>
+                          <span>· Carregados {cand.loadedPackages}</span>
+                          <ArrowRight className="w-3 h-3 text-[#FF6A1A]" />
+                          <strong>{nextSrcLoaded}</strong>
+                        </div>
+                      );
+                    })}
+                    <div className={`flex items-center gap-1.5 flex-wrap tabular-nums ${mutedText}`}>
+                      <strong className="text-[#FF6A1A]">
+                        {formatShortBr(pendingTransfer.targetPayload.date)}:
+                      </strong>
+                      <span>Carregados {pendingTransfer.targetPayload.loadedPackages}</span>
+                      <ArrowRight className="w-3 h-3 text-[#FF6A1A]" />
+                      <strong className={isDark ? 'text-white' : 'text-slate-900'}>
+                        {pendingTransfer.targetPayload.loadedPackages + totalAllocatedTransfer}
+                      </strong>
+                      <span>· Entregues {pendingTransfer.targetPayload.deliveredPackages}</span>
+                    </div>
+                  </div>
+                )}
+              </>
+            )}
+
+            <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 pt-1">
+              <button
+                type="button"
+                disabled={isSavingTransfer}
+                onClick={() =>
+                  commitSaveSingleRoute(
+                    pendingTransfer.targetPayload,
+                    pendingTransfer.targetOptions
+                  )
+                }
+                className={`flex-1 min-h-[44px] px-4 py-2.5 rounded-xl border text-xs font-bold cursor-pointer whitespace-nowrap ${dividerBorder}`}
+              >
+                {pendingTransfer.candidates.length === 0
+                  ? 'Salvar Entrega Flex'
+                  : 'Salvar sem transferir'}
+              </button>
+
+              {pendingTransfer.candidates.length > 0 && (
+                <button
+                  type="button"
+                  disabled={isSavingTransfer || totalAllocatedTransfer <= 0}
+                  onClick={handleConfirmTransferAndSave}
+                  className="flex-[1.5] min-h-[44px] px-4 py-2.5 rounded-xl bg-[#FF6A1A] hover:bg-[#e85b10] disabled:opacity-45 text-white text-xs sm:text-sm font-black flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
+                >
+                  <Check className="w-4 h-4 shrink-0" />
+                  <span>
+                    Transferir ({totalAllocatedTransfer}) e Salvar
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
@@ -1373,12 +1817,29 @@ const FlexReportModal: React.FC<FlexReportModalProps> = ({
     }
   };
 
-  const handleCopyText = async () => {
+  const copyReportTextFallback = async (): Promise<boolean> => {
     try {
-      await navigator.clipboard.writeText(shareText);
-      showToast('Relatório copiado! Cole no WhatsApp ou e-mail para receber seu pagamento.');
+      if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(shareText);
+        return true;
+      }
     } catch {
-      showToast('Não foi possível copiar automaticamente neste dispositivo.');
+      // Fallback para ambientes onde navigator.clipboard é bloqueado
+    }
+    try {
+      const textarea = document.createElement('textarea');
+      textarea.value = shareText;
+      textarea.setAttribute('readonly', '');
+      textarea.style.position = 'fixed';
+      textarea.style.opacity = '0';
+      textarea.style.pointerEvents = 'none';
+      document.body.appendChild(textarea);
+      textarea.select();
+      const copied = document.execCommand('copy');
+      document.body.removeChild(textarea);
+      return copied;
+    } catch {
+      return false;
     }
   };
 
@@ -1395,10 +1856,24 @@ const FlexReportModal: React.FC<FlexReportModalProps> = ({
         if ((err as { name?: string })?.name === 'AbortError') return;
       }
     }
-    await handleCopyText();
+    const copied = await copyReportTextFallback();
+    if (copied) {
+      showToast('Relatório copiado! Cole no WhatsApp, e-mail ou onde preferir enviar.');
+    } else {
+      showToast('Não foi possível compartilhar automaticamente neste dispositivo.');
+    }
   };
 
-  const handleDownloadHtmlReport = () => {
+  const reportFileTag =
+    reportPeriod === 'weekly'
+      ? `semana_${weekStartYmd}`
+      : reportPeriod === 'biweekly'
+      ? `quinzena_${fortnight.ym}_q${fortnight.half}`
+      : reportPeriod === 'monthly'
+      ? `mes_${reportMonth}`
+      : `periodo_${normalizedCustomRange.start}_a_${normalizedCustomRange.end}`;
+
+  const buildPrintableHtmlDocument = (): string => {
     const companyScope = companyFilter === 'all' ? 'Todas as empresas' : companyFilter;
     const rowsHtml = reportRoutes
       .map(r => {
@@ -1420,49 +1895,42 @@ const FlexReportModal: React.FC<FlexReportModalProps> = ({
       })
       .join('');
 
-    const htmlDoc = `<!DOCTYPE html>
+    return `<!DOCTYPE html>
 <html lang="pt-BR">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Relatório Flex - ${escapeHtml(periodTitle)}</title>
   <style>
     @page { size: A4 portrait; margin: 14mm 12mm; }
-    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; color: #0f172a; background: #fff; margin: 0; padding: 24px; font-size: 13px; line-height: 1.45; }
+    * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
+    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Arial, sans-serif; color: #0f172a; background: #fff; margin: 0; padding: 0; font-size: 12.5px; line-height: 1.45; }
     .header { display: flex; justify-content: space-between; align-items: flex-start; border-bottom: 2px solid #FF6A1A; padding-bottom: 12px; margin-bottom: 16px; gap: 16px; }
-    .brand { font-size: 20px; font-weight: 900; color: #FF6A1A; }
-    .title { font-size: 16px; font-weight: 800; margin: 4px 0 2px; }
-    .sub { font-size: 12px; color: #475569; }
+    .brand { font-size: 16px; font-weight: 900; color: #FF6A1A; }
+    .title { font-size: 15px; font-weight: 800; margin: 4px 0 2px; }
+    .sub { font-size: 11.5px; color: #475569; }
     .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 16px 0; }
-    .card { border: 1px solid #cbd5e1; border-radius: 10px; padding: 12px; background: #f8fafc; }
-    .card-label { font-size: 10px; font-weight: 700; text-transform: uppercase; color: #64748b; }
-    .card-val { font-size: 18px; font-weight: 900; margin-top: 4px; font-variant-numeric: tabular-nums; }
+    .card { border: 1px solid #cbd5e1; border-radius: 10px; padding: 10px 12px; background: #f8fafc; }
+    .card-label { font-size: 9.5px; font-weight: 700; text-transform: uppercase; color: #64748b; }
+    .card-val { font-size: 17px; font-weight: 900; margin-top: 4px; font-variant-numeric: tabular-nums; }
     .ok { color: #059669; }
     .fail { color: #e11d48; }
     .total { color: #ea580c; }
-    table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 12px; }
+    table { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 11.5px; }
     th { text-align: left; padding: 8px 6px; border-bottom: 2px solid #cbd5e1; font-size: 10px; text-transform: uppercase; color: #475569; }
-    td { padding: 8px 6px; border-bottom: 1px solid #e2e8f0; }
+    td { padding: 7px 6px; border-bottom: 1px solid #e2e8f0; }
     .num { text-align: right; font-variant-numeric: tabular-nums; }
     .pix-box { margin-top: 16px; padding: 10px 14px; border: 1px solid #fdba74; background: #fff7ed; border-radius: 8px; font-size: 12px; }
-    .footer { margin-top: 20px; padding-top: 12px; border-top: 1px solid #cbd5e1; font-size: 11px; color: #64748b; display: flex; justify-content: space-between; }
-    @media print { .print-bar { display: none !important; } body { padding: 0; } }
-    .print-bar { margin-bottom: 16px; padding: 10px 14px; background: #fff7ed; border: 1px solid #fdba74; border-radius: 8px; display: flex; justify-content: space-between; align-items: center; }
-    .btn { background: #FF6A1A; color: #fff; border: none; padding: 8px 14px; border-radius: 6px; font-weight: 800; cursor: pointer; }
+    .footer { margin-top: 20px; padding-top: 10px; border-top: 1px solid #cbd5e1; font-size: 10.5px; color: #64748b; display: flex; justify-content: space-between; }
   </style>
 </head>
 <body>
-  <div class="print-bar">
-    <span>Comprovante de Entregas Flex pronto para envio ou salvamento em PDF.</span>
-    <button class="btn" onclick="window.print()">Imprimir / Salvar PDF</button>
-  </div>
   <div class="header">
     <div>
-      <div class="brand">Mochilinha · Flex</div>
+      <div class="brand">Mochilinha · Prestação de Contas Flex</div>
       <div class="title">RELATÓRIO DE ENTREGAS PARA PAGAMENTO</div>
       <div class="sub">Período: <strong>${escapeHtml(periodTitle)}</strong> · Empresa: <strong>${escapeHtml(companyScope)}</strong></div>
     </div>
-    <div style="text-align:right; font-size:12px; color:#475569;">
+    <div style="text-align:right; font-size:11.5px; color:#475569;">
       <div><strong>Entregador:</strong> ${escapeHtml(courierName || 'Entregador Flex')}</div>
       ${bikeModel ? `<div><strong>Veículo:</strong> ${escapeHtml(bikeModel)}</div>` : ''}
       <div><strong>Emissão:</strong> ${new Date().toLocaleDateString('pt-BR')}</div>
@@ -1471,7 +1939,7 @@ const FlexReportModal: React.FC<FlexReportModalProps> = ({
   <div class="grid">
     <div class="card"><div class="card-label">Entregas Feitas</div><div class="card-val ok">${reportStats.delivered.toLocaleString('pt-BR')}</div><div class="sub">${reportStats.loaded.toLocaleString('pt-BR')} carregados</div></div>
     <div class="card"><div class="card-label">Ganhos Acumulados</div><div class="card-val total">${escapeHtml(fmtMoney(reportStats.grandTotal))}</div><div class="sub">Base ${escapeHtml(fmtMoney(reportStats.baseTotal))}${reportStats.bonusTotal > 0 ? ` + Bônus ${escapeHtml(fmtMoney(reportStats.bonusTotal))}` : ''}</div></div>
-    <div class="card"><div class="card-label">Não Entregues</div><div class="card-val fail">${reportStats.failed.toLocaleString('pt-BR')}</div><div class="sub">Devoluções / insucesso</div></div>
+    <div class="card"><div class="card-label">Não Entregues</div><div class="card-val fail">${reportStats.failed.toLocaleString('pt-BR')}</div><div class="sub">Sem sucesso</div></div>
     <div class="card"><div class="card-label">Taxa de Sucesso</div><div class="card-val">${reportStats.successRate.toFixed(1)}%</div><div class="sub">${reportStats.routeCount} rotas no período</div></div>
   </div>
   ${
@@ -1511,45 +1979,112 @@ const FlexReportModal: React.FC<FlexReportModalProps> = ({
   </div>
 </body>
 </html>`;
-
-    const blob = new Blob([htmlDoc], { type: 'text/html;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    const fileTag =
-      reportPeriod === 'weekly'
-        ? `semana_${weekStartYmd}`
-        : reportPeriod === 'biweekly'
-        ? `quinzena_${fortnight.ym}_q${fortnight.half}`
-        : reportPeriod === 'monthly'
-        ? `mes_${reportMonth}`
-        : `periodo_${normalizedCustomRange.start}_a_${normalizedCustomRange.end}`;
-    link.download = `Relatorio_Flex_${fileTag}.html`;
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-    showToast('Arquivo do relatório baixado! Você pode enviá-lo ou salvar como PDF.');
   };
 
-  const handlePrintPdf = () => {
+  const printViaHiddenIframe = (htmlContent: string): boolean => {
+    try {
+      const iframe = document.createElement('iframe');
+      iframe.setAttribute('aria-hidden', 'true');
+      iframe.style.position = 'fixed';
+      iframe.style.right = '0';
+      iframe.style.bottom = '0';
+      iframe.style.width = '0';
+      iframe.style.height = '0';
+      iframe.style.border = '0';
+      iframe.style.opacity = '0';
+      iframe.style.pointerEvents = 'none';
+
+      const cleanup = () => {
+        setTimeout(() => {
+          if (iframe.parentNode) {
+            iframe.parentNode.removeChild(iframe);
+          }
+        }, 1200);
+      };
+
+      iframe.onload = () => {
+        try {
+          const win = iframe.contentWindow;
+          if (win) {
+            win.focus();
+            win.print();
+          }
+        } catch {
+          // ignore iframe print block
+        } finally {
+          cleanup();
+        }
+      };
+
+      document.body.appendChild(iframe);
+      iframe.srcdoc = htmlContent;
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  const handlePrintPdf = async () => {
+    if (isPrinting) return;
     setIsPrinting(true);
-    setTimeout(() => {
-      try {
-        window.focus();
-        window.print();
-        showToast('Selecione "Salvar como PDF" na janela de impressão para gerar o arquivo.');
-      } catch {
-        showToast('Use o botão "Baixar Comprovante" para salvar o arquivo no dispositivo.');
-      } finally {
-        setTimeout(() => setIsPrinting(false), 600);
+
+    try {
+      const companyScope = companyFilter === 'all' ? 'Todas as empresas' : companyFilter;
+      const { doc, blob, fileName } = buildFlexReportPdf({
+        periodTitle,
+        companyScope,
+        courierName,
+        bikeModel,
+        paymentInfo,
+        fileTag: reportFileTag,
+        routes: reportRoutes,
+        stats: reportStats,
+      });
+
+      const isNativeAndroid = Capacitor.isNativePlatform();
+      if (isNativeAndroid) {
+        const pdfFile = new File([blob], fileName, { type: 'application/pdf' });
+        if (
+          typeof navigator !== 'undefined' &&
+          typeof navigator.canShare === 'function' &&
+          navigator.canShare({ files: [pdfFile] })
+        ) {
+          try {
+            await navigator.share({
+              files: [pdfFile],
+              title: `Relatório Flex - ${periodTitle}`,
+            });
+            showToast('PDF pronto! Escolha "Imprimir" ou "Salvar" no menu do aparelho.');
+            return;
+          } catch (err) {
+            if ((err as { name?: string })?.name === 'AbortError') return;
+          }
+        }
       }
-    }, 120);
+
+      // Gera e baixa o arquivo PDF real diretamente no dispositivo/navegador (funciona inclusive em iframe e mobile)
+      doc.save(fileName);
+
+      // Em navegador desktop fora de iframe, também abre o diálogo de impressão isolado para quem quiser imprimir em papel
+      const isInIframe = typeof window !== 'undefined' && window.self !== window.top;
+      const isMobileUa =
+        typeof navigator !== 'undefined' &&
+        /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+
+      if (!isNativeAndroid && !isInIframe && !isMobileUa) {
+        printViaHiddenIframe(buildPrintableHtmlDocument());
+        showToast(`PDF "${fileName}" salvo e janela de impressão aberta!`);
+      } else {
+        showToast(`PDF "${fileName}" gerado e salvo com sucesso!`);
+      }
+    } catch {
+      showToast('Não foi possível gerar o PDF neste momento. Tente novamente.');
+    } finally {
+      setTimeout(() => setIsPrinting(false), 500);
+    }
   };
 
-  const whatsappUrl = `https://wa.me/?text=${encodeURIComponent(shareText)}`;
-
-  return (
+  const modalContent = (
     <div
       className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4 flex-modal-overlay"
       onClick={onClose}
@@ -1926,58 +2461,32 @@ const FlexReportModal: React.FC<FlexReportModalProps> = ({
           )}
         </div>
 
-        {/* Share & Export Actions (no-print) */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 no-print">
+        {/* Share & Print/PDF Actions (no-print) */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 no-print">
           <button
             type="button"
             onClick={handleNativeShare}
-            className="min-h-[44px] px-3 py-2.5 rounded-xl bg-[#FF6A1A] hover:bg-[#e85b10] text-white text-xs font-black flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap"
+            className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#FF6A1A] hover:bg-[#e85b10] text-white text-xs sm:text-sm font-black flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap"
           >
             <Share2 className="w-4 h-4 shrink-0" />
             <span>Compartilhar</span>
           </button>
 
-          <a
-            href={whatsappUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="min-h-[44px] px-3 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-black flex items-center justify-center gap-1.5 whitespace-nowrap"
-          >
-            <MessageCircle className="w-4 h-4 shrink-0" />
-            <span>WhatsApp</span>
-          </a>
-
           <button
             type="button"
-            onClick={handleCopyText}
-            className={`min-h-[44px] px-3 py-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${dividerBorder} hover:border-[#FF6A1A]`}
+            onClick={handlePrintPdf}
+            disabled={isPrinting}
+            className={`min-h-[44px] px-4 py-2.5 rounded-xl border text-xs sm:text-sm font-bold flex items-center justify-center gap-2 cursor-pointer whitespace-nowrap ${dividerBorder} hover:border-sky-500 disabled:opacity-50`}
           >
-            <Copy className="w-4 h-4 text-[#FF6A1A] shrink-0" />
-            <span>Copiar Texto</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={handleDownloadHtmlReport}
-            className={`min-h-[44px] px-3 py-2.5 rounded-xl border text-xs font-bold flex items-center justify-center gap-1.5 cursor-pointer whitespace-nowrap ${dividerBorder} hover:border-sky-500`}
-          >
-            <Download className="w-4 h-4 text-sky-400 shrink-0" />
-            <span>Baixar Arquivo</span>
+            <Printer className="w-4 h-4 text-sky-400 shrink-0" />
+            <span>{isPrinting ? 'Gerando PDF...' : 'Imprimir / Salvar em PDF'}</span>
           </button>
         </div>
-
-        <button
-          type="button"
-          onClick={handlePrintPdf}
-          disabled={isPrinting}
-          className={`w-full min-h-[42px] px-4 py-2 rounded-xl border text-xs font-bold flex items-center justify-center gap-2 cursor-pointer no-print ${dividerBorder} hover:border-sky-500 disabled:opacity-50`}
-        >
-          <Printer className="w-4 h-4 text-sky-400" />
-          <span>Imprimir / Salvar em PDF</span>
-        </button>
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalContent, document.body) : modalContent;
 };
 
 export const PacotesScreen: React.FC<PacotesScreenProps> = ({
@@ -1989,6 +2498,7 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
   courierName,
   bikeModel,
   onSaveRoute,
+  onSaveRoutesBatch,
   onDeleteRoute,
 }) => {
   const [periodMode, setPeriodMode] = useState<'month' | 'all'>('month');
@@ -2418,6 +2928,11 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
                       {delivered.toLocaleString('pt-BR')} pct{' '}
                       <span className={`text-xs font-semibold ${mutedText}`}>({pct.toFixed(0)}%)</span>
                     </div>
+                    {loaded > 0 && delivered > loaded && (
+                      <div className="text-[10px] font-bold text-sky-400 tabular-nums">
+                        +{delivered - loaded} a mais
+                      </div>
+                    )}
                   </div>
 
                   <div>
@@ -2526,6 +3041,7 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
         duplicateFrom={duplicateFromItem}
         onClose={() => setIsFormOpen(false)}
         onSaveRoute={onSaveRoute}
+        onSaveRoutesBatch={onSaveRoutesBatch}
         onSaved={savedDate => {
           if (periodMode === 'month' && savedDate.slice(0, 7) !== selectedMonth) {
             setSelectedMonth(savedDate.slice(0, 7));

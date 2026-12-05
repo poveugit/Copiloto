@@ -4089,6 +4089,89 @@ export default function App() {
     });
   };
 
+  const handleSavePackageRoutesBatch = async (
+    items: Array<{
+      route: PackageRouteEntry;
+      options?: { syncToDashboard: boolean; routeKm?: number };
+    }>
+  ) => {
+    if (!items || items.length === 0) return;
+    let nextRoutes: PackageRouteEntry[] = Array.isArray(dbState.packageRoutes)
+      ? [...dbState.packageRoutes]
+      : [];
+    let nextEntries = [...dbState.entries];
+    let nextDeletedEntryIds = [...(dbState.deletedEntryIds || [])];
+    let nextDeletedPackageRouteIds = [...(dbState.deletedPackageRouteIds || [])];
+
+    for (let idx = 0; idx < items.length; idx++) {
+      const { route, options } = items[idx];
+      const existingRoute = nextRoutes.find(r => r.id === route.id);
+      const prevLinkedId = existingRoute?.linkedEntryId ?? route.linkedEntryId;
+      let finalLinkedEntryId: number | undefined = prevLinkedId;
+
+      if (options) {
+        if (options.syncToDashboard) {
+          const appLabel = `${route.routeName} (${route.deliveredPackages} pcts)`;
+          if (prevLinkedId && nextEntries.some(e => e.id === prevLinkedId)) {
+            finalLinkedEntryId = prevLinkedId;
+            nextEntries = nextEntries.map(e =>
+              e.id === prevLinkedId
+                ? {
+                    ...e,
+                    date: route.date,
+                    app: appLabel,
+                    revenue: route.totalAmount,
+                    km:
+                      options.routeKm !== undefined && options.routeKm > 0
+                        ? options.routeKm
+                        : e.km,
+                  }
+                : e
+            );
+          } else {
+            finalLinkedEntryId = Date.now() + idx;
+            const newEntry: RideEntry = {
+              id: finalLinkedEntryId,
+              date: route.date,
+              app: appLabel,
+              shift: 'integral',
+              km: Math.max(0, Number(options.routeKm) || 0),
+              revenue: route.totalAmount,
+              hours: 1,
+            };
+            nextEntries = [newEntry, ...nextEntries];
+          }
+          nextDeletedEntryIds = nextDeletedEntryIds.filter(id => id !== finalLinkedEntryId);
+        } else if (prevLinkedId) {
+          nextEntries = nextEntries.filter(e => e.id !== prevLinkedId);
+          nextDeletedEntryIds = Array.from(new Set([...nextDeletedEntryIds, prevLinkedId]));
+          finalLinkedEntryId = undefined;
+        } else {
+          finalLinkedEntryId = undefined;
+        }
+      }
+
+      const savedRoute: PackageRouteEntry = {
+        ...route,
+        linkedEntryId: finalLinkedEntryId,
+      };
+
+      const exists = nextRoutes.some(r => r.id === savedRoute.id);
+      nextRoutes = exists
+        ? nextRoutes.map(r => (r.id === savedRoute.id ? savedRoute : r))
+        : [savedRoute, ...nextRoutes];
+      nextDeletedPackageRouteIds = nextDeletedPackageRouteIds.filter(id => id !== savedRoute.id);
+    }
+
+    await persistAndEnqueueWorkManager({
+      ...dbState,
+      entries: nextEntries,
+      deletedEntryIds: nextDeletedEntryIds,
+      packageRoutes: nextRoutes,
+      deletedPackageRouteIds: nextDeletedPackageRouteIds,
+    });
+  };
+
   const handleDeletePackageRoute = async (routeId: string) => {
     const currentRoutes: PackageRouteEntry[] = Array.isArray(dbState.packageRoutes)
       ? dbState.packageRoutes
@@ -15098,6 +15181,7 @@ export default function App() {
             courierName={currentUser?.name}
             bikeModel={dbState.fuelConfig?.bikeModelName}
             onSaveRoute={handleSavePackageRoute}
+            onSaveRoutesBatch={handleSavePackageRoutesBatch}
             onDeleteRoute={handleDeletePackageRoute}
           />
         )}
@@ -21108,6 +21192,7 @@ export default function App() {
         currentOdometer={totals.baseTotalKm}
         onClose={() => setShowPackageRouteModal(false)}
         onSaveRoute={handleSavePackageRoute}
+        onSaveRoutesBatch={handleSavePackageRoutesBatch}
       />
     </div>
   );
