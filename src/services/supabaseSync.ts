@@ -219,6 +219,195 @@ export function computeProjectedRevenueBalance(
   };
 }
 
+function formatShortFlexYmd(ymd: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(ymd || ''));
+  return m ? `${m[3]}/${m[2]}` : ymd;
+}
+
+function formatFullFlexYmd(ymd: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(ymd || ''));
+  return m ? `${m[3]}/${m[2]}/${m[1]}` : ymd;
+}
+
+export function reconcileFlexPackageRoutesToProjected(
+  state: LocalRoomDatabaseState
+): { state: LocalRoomDatabaseState; changed: boolean } {
+  const routes: PackageRouteEntry[] = Array.isArray(state.packageRoutes)
+    ? state.packageRoutes
+    : [];
+  if (routes.length === 0) {
+    return { state, changed: false };
+  }
+
+  const now = new Date();
+  const todayYmd = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  const deletedProjSet = new Set((state.deletedProjectedRevenueIds || []).map(String));
+  const deletedEntrySet = new Set((state.deletedEntryIds || []).map(Number));
+
+  const projectedList: ProjectedRevenueItem[] = Array.isArray(state.projectedRevenues)
+    ? [...state.projectedRevenues]
+    : [];
+  const projMap = new Map<string, ProjectedRevenueItem>();
+  for (const p of projectedList) {
+    if (p && p.id && !deletedProjSet.has(String(p.id))) {
+      projMap.set(String(p.id), p);
+    }
+  }
+
+  let nextEntries: RideEntry[] = Array.isArray(state.entries) ? [...state.entries] : [];
+  let nextDeletedEntryIds: number[] = Array.isArray(state.deletedEntryIds)
+    ? [...state.deletedEntryIds]
+    : [];
+  let changed = false;
+
+  const updatedRoutes = routes.map(route => {
+    if (!route || !route.id) return route;
+    const totalAmt = Math.max(0, Number(route.totalAmount) || 0);
+    const hasValidPayDate = Boolean(
+      route.paymentDate && /^\d{4}-\d{2}-\d{2}$/.test(route.paymentDate)
+    );
+    const isFutureRoute =
+      Boolean(route.isFuturePayment) ||
+      hasValidPayDate ||
+      (!route.linkedEntryId && route.isFuturePayment !== false);
+
+    if (!isFutureRoute || totalAmt <= 0) {
+      return route;
+    }
+
+    const targetProjId = route.linkedProjectedId || `proj_pkg_${route.id}`;
+    const existingProj = projMap.get(targetProjId);
+
+    if (!existingProj && deletedProjSet.has(targetProjId)) {
+      return route;
+    }
+
+    const receiptDate = hasValidPayDate
+      ? (route.paymentDate as string)
+      : shiftProjectedYmdDays(route.date, 15);
+    const kmValue = Math.max(0, Number(route.routeKm) || 0);
+    const projDesc = `Flex · ${route.routeName} (${route.deliveredPackages} pcts · rota ${formatShortFlexYmd(route.date)})`;
+    const projNotesParts = [
+      `Rota ${formatFullFlexYmd(route.date)}`,
+      `${route.deliveredPackages}/${route.loadedPackages} pcts`,
+      ...(kmValue > 0 ? [`${kmValue} km`] : []),
+      ...(route.notes ? [route.notes] : []),
+    ];
+    const projNotes = projNotesParts.join(' · ');
+
+    if (existingProj?.status === 'realized') {
+      const nextLinkedEntry = existingProj.realizedEntryId ?? route.linkedEntryId;
+      if (
+        route.linkedProjectedId !== targetProjId ||
+        route.linkedEntryId !== nextLinkedEntry ||
+        !route.isFuturePayment ||
+        route.paymentDate !== receiptDate
+      ) {
+        changed = true;
+        return {
+          ...route,
+          isFuturePayment: true,
+          paymentDate: receiptDate,
+          linkedProjectedId: targetProjId,
+          linkedEntryId: nextLinkedEntry,
+        };
+      }
+      return route;
+    }
+
+    if (existingProj?.status === 'cancelled') {
+      if (route.linkedProjectedId !== targetProjId || !route.isFuturePayment) {
+        changed = true;
+        return {
+          ...route,
+          isFuturePayment: true,
+          paymentDate: receiptDate,
+          linkedProjectedId: targetProjId,
+        };
+      }
+      return route;
+    }
+
+    if (
+      route.linkedEntryId &&
+      (route.isFuturePayment || receiptDate > todayYmd) &&
+      nextEntries.some(e => e.id === route.linkedEntryId)
+    ) {
+      nextEntries = nextEntries.filter(e => e.id !== route.linkedEntryId);
+      if (!deletedEntrySet.has(route.linkedEntryId)) {
+        deletedEntrySet.add(route.linkedEntryId);
+        nextDeletedEntryIds = [...nextDeletedEntryIds, route.linkedEntryId];
+      }
+      changed = true;
+    }
+
+    const desiredProj: ProjectedRevenueItem = {
+      id: targetProjId,
+      date: receiptDate,
+      startDate: receiptDate,
+      selectedDates: undefined,
+      workDays: 0,
+      dailyRate: 0,
+      amount: totalAmt,
+      description: projDesc,
+      app: route.routeName,
+      status: 'pending',
+      notes: projNotes,
+      createdAt: existingProj?.createdAt || route.createdAt || new Date().toISOString(),
+      realizedEntryId: existingProj?.realizedEntryId,
+    };
+
+    const needsProjUpdate =
+      !existingProj ||
+      existingProj.date !== desiredProj.date ||
+      existingProj.startDate !== desiredProj.startDate ||
+      Number(existingProj.amount) !== desiredProj.amount ||
+      existingProj.description !== desiredProj.description ||
+      existingProj.app !== desiredProj.app ||
+      existingProj.notes !== desiredProj.notes ||
+      Number(existingProj.workDays || 0) !== 0 ||
+      Number(existingProj.dailyRate || 0) !== 0;
+
+    if (needsProjUpdate) {
+      projMap.set(targetProjId, desiredProj);
+      changed = true;
+    }
+
+    if (
+      !route.isFuturePayment ||
+      route.paymentDate !== receiptDate ||
+      route.linkedProjectedId !== targetProjId ||
+      route.linkedEntryId !== undefined
+    ) {
+      changed = true;
+      return {
+        ...route,
+        isFuturePayment: true,
+        paymentDate: receiptDate,
+        linkedProjectedId: targetProjId,
+        linkedEntryId: undefined,
+      };
+    }
+
+    return route;
+  });
+
+  if (!changed) {
+    return { state, changed: false };
+  }
+
+  return {
+    changed: true,
+    state: {
+      ...state,
+      entries: nextEntries,
+      deletedEntryIds: nextDeletedEntryIds,
+      projectedRevenues: Array.from(projMap.values()),
+      packageRoutes: updatedRoutes,
+    },
+  };
+}
+
 export interface ProjectedNetSummary {
   realizedRevenue: number;
   projectedPendingRevenue: number;
@@ -275,6 +464,7 @@ export interface MaintenanceHistoryRecord {
   km: number;
   amount: number;
   notes?: string;
+  linkedExpenseId?: number;
 }
 
 export interface MaintenanceItem {
@@ -2192,7 +2382,7 @@ export async function uploadLocalDataToCloud(
   );
 
   // Local maintenance items and local fuelConfig / goals take priority when sending to cloud
-  const stateToPush: LocalRoomDatabaseState = {
+  const stateToPushRaw: LocalRoomDatabaseState = {
     ...localState,
     entries: mergedEntries,
     expenses: mergedExpenses,
@@ -2215,6 +2405,7 @@ export async function uploadLocalDataToCloud(
     deletedPackageRouteIds,
     lastSyncedAt: isoNow,
   };
+  const stateToPush = reconcileFlexPackageRoutesToProjected(stateToPushRaw).state;
 
   const pushRes = await runWorkManagerCloudSync(stateToPush, userEmail, false, true);
   const ridesKm = stateToPush.entries.reduce((s, e) => s + Number(e.km || 0), 0);
@@ -2578,24 +2769,26 @@ export async function downloadCloudDataToLocal(
     deletedPackageRouteIds,
     lastSyncedAt: isoNow,
   };
+  const reconciledDownload = reconcileFlexPackageRoutesToProjected(mergedState);
+  const finalDownloadState = reconciledDownload.state;
 
   // Se este aparelho possui a configuração real de despesas (casa / moto) e o banco (Supabase) ainda
   // não a tem, envia agora para que todos os outros dispositivos da conta passem a enxergá-la.
-  await pushExpenseConfigIfCloudMissing(mergedState, userEmail);
+  await pushExpenseConfigIfCloudMissing(finalDownloadState, userEmail);
 
-  const ridesKm = mergedState.entries.reduce((s, e) => s + Number(e.km || 0), 0);
-  const totalKm = (Number(mergedState.fuelConfig?.odometerBaseKm) || 0) + ridesKm;
+  const ridesKm = finalDownloadState.entries.reduce((s, e) => s + Number(e.km || 0), 0);
+  const totalKm = (Number(finalDownloadState.fuelConfig?.odometerBaseKm) || 0) + ridesKm;
 
   return {
     success: true,
     foundRemoteData: true,
     status: 'Dados Baixados e Sincronizados da Nuvem',
     timestamp: nowStr,
-    mergedState,
+    mergedState: finalDownloadState,
     stats: {
-      entries: mergedState.entries.length,
-      expenses: mergedState.expenses.length,
-      maintCards: mergedState.maintenanceItems.length,
+      entries: finalDownloadState.entries.length,
+      expenses: finalDownloadState.expenses.length,
+      maintCards: finalDownloadState.maintenanceItems.length,
       totalKm,
     },
   };
@@ -2829,21 +3022,22 @@ export async function restoreCloudDataToLocal(
     deletedPackageRouteIds,
     lastSyncedAt: isoNow,
   };
+  const finalRestoredState = reconcileFlexPackageRoutesToProjected(restoredState).state;
 
-  const syncRes = await runWorkManagerCloudSync(restoredState, userEmail, false, false);
-  const ridesKm = restoredState.entries.reduce((s, e) => s + Number(e.km || 0), 0);
-  const totalKm = (Number(restoredState.fuelConfig?.odometerBaseKm) || 0) + ridesKm;
+  const syncRes = await runWorkManagerCloudSync(finalRestoredState, userEmail, false, false);
+  const ridesKm = finalRestoredState.entries.reduce((s, e) => s + Number(e.km || 0), 0);
+  const totalKm = (Number(finalRestoredState.fuelConfig?.odometerBaseKm) || 0) + ridesKm;
 
   return {
     success: true,
     foundRemoteData: true,
     status: syncRes.success ? 'Dados Restaurados e Sincronizados da Nuvem' : 'Dados Restaurados da Nuvem',
     timestamp: syncRes.timestamp || nowStr,
-    mergedState: restoredState,
+    mergedState: finalRestoredState,
     stats: {
-      entries: restoredState.entries.length,
-      expenses: restoredState.expenses.length,
-      maintCards: restoredState.maintenanceItems.length,
+      entries: finalRestoredState.entries.length,
+      expenses: finalRestoredState.expenses.length,
+      maintCards: finalRestoredState.maintenanceItems.length,
       totalKm,
     },
   };
@@ -2957,7 +3151,7 @@ export function importCloudBackupCode(
       },
       lastSyncedAt: new Date().toISOString(),
     };
-    return { ok: true, mergedState: merged };
+    return { ok: true, mergedState: reconcileFlexPackageRoutesToProjected(merged).state };
   } catch {
     return { ok: false, error: 'Não foi possível ler o código de backup. Verifique se copiou todo o código.' };
   }

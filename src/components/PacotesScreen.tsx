@@ -173,18 +173,21 @@ function getFortnightBounds(ym: string, half: 1 | 2): { start: string; end: stri
 
 function getSuggestedBiweeklyDate(
   routeYmd: string,
-  scheme: 'plus15' | '16_01' | '20_05'
+  scheme: 'plus7' | 'plus15' | 'day10' | 'day20'
 ): string {
   const base = /^\d{4}-\d{2}-\d{2}$/.test(routeYmd) ? routeYmd : getLocalTodayYmd();
+  if (scheme === 'plus7') {
+    return addDaysYmd(base, 7);
+  }
   if (scheme === 'plus15') {
     return addDaysYmd(base, 15);
   }
   const ym = base.slice(0, 7);
   const day = Number(base.slice(8, 10)) || 1;
-  if (scheme === '16_01') {
-    return day <= 15 ? `${ym}-16` : `${shiftMonthYm(ym, 1)}-01`;
+  if (scheme === 'day10') {
+    return day < 10 ? `${ym}-10` : `${shiftMonthYm(ym, 1)}-10`;
   }
-  return day <= 15 ? `${ym}-20` : `${shiftMonthYm(ym, 1)}-05`;
+  return day < 20 ? `${ym}-20` : `${shiftMonthYm(ym, 1)}-20`;
 }
 
 function formatShortBr(ymd: string): string {
@@ -306,12 +309,10 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
   const [bonusValueStr, setBonusValueStr] = useState<string>('');
   const [bonusReason, setBonusReason] = useState<string>('');
   const [notes, setNotes] = useState<string>('');
-  const [isFuturePayment, setIsFuturePayment] = useState<boolean>(true);
   const [paymentDate, setPaymentDate] = useState<string>(() =>
     getSuggestedBiweeklyDate(getLocalTodayYmd(), 'plus15')
   );
   const [paymentDateManual, setPaymentDateManual] = useState<boolean>(false);
-  const [syncToDashboard, setSyncToDashboard] = useState<boolean>(false);
   const [routeKmStr, setRouteKmStr] = useState<string>('');
   const [showKmCalcModal, setShowKmCalcModal] = useState<boolean>(false);
   const [formError, setFormError] = useState<string>('');
@@ -388,10 +389,6 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
     setIsSavingTransfer(false);
 
     if (initialItem) {
-      const initialFuture =
-        initialItem.isFuturePayment !== undefined
-          ? Boolean(initialItem.isFuturePayment)
-          : Boolean(initialItem.linkedProjectedId);
       const baseDate = initialItem.date || getLocalTodayYmd();
       setEditingId(initialItem.id);
       setLinkedEntryId(initialItem.linkedEntryId);
@@ -407,12 +404,10 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
       setBonusValueStr(initialItem.bonusValue ? String(initialItem.bonusValue) : '');
       setBonusReason(initialItem.bonusReason || '');
       setNotes(initialItem.notes || '');
-      setIsFuturePayment(initialFuture);
       setPaymentDate(
         initialItem.paymentDate || getSuggestedBiweeklyDate(baseDate, 'plus15')
       );
       setPaymentDateManual(Boolean(initialItem.paymentDate));
-      setSyncToDashboard(initialFuture ? false : Boolean(initialItem.linkedEntryId));
       setRouteKmStr(initialItem.routeKm && initialItem.routeKm > 0 ? String(initialItem.routeKm) : '');
       setFormError('');
       return;
@@ -420,10 +415,6 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
 
     if (duplicateFrom) {
       const todayYmd = getLocalTodayYmd();
-      const dupFuture =
-        duplicateFrom.isFuturePayment !== undefined
-          ? Boolean(duplicateFrom.isFuturePayment)
-          : true;
       setEditingId(null);
       setLinkedEntryId(undefined);
       setLinkedProjectedId(undefined);
@@ -438,30 +429,15 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
       setBonusValueStr(duplicateFrom.bonusValue ? String(duplicateFrom.bonusValue) : '');
       setBonusReason(duplicateFrom.bonusReason || '');
       setNotes(duplicateFrom.notes || '');
-      setIsFuturePayment(dupFuture);
       setPaymentDate(getSuggestedBiweeklyDate(todayYmd, 'plus15'));
       setPaymentDateManual(false);
       setRouteKmStr('');
       setFormError('');
-      try {
-        setSyncToDashboard(
-          dupFuture ? false : localStorage.getItem('mochilinha_pkg_sync_dash') === 'true'
-        );
-      } catch {
-        setSyncToDashboard(false);
-      }
       return;
     }
 
     const latestRoute = [...routes].sort((a, b) => b.date.localeCompare(a.date))[0];
     const todayYmd = getLocalTodayYmd();
-    let defaultFuture = true;
-    try {
-      const savedFuturePref = localStorage.getItem('mochilinha_pkg_future_mode');
-      if (savedFuturePref === 'false') defaultFuture = false;
-    } catch {
-      defaultFuture = true;
-    }
     setEditingId(null);
     setLinkedEntryId(undefined);
     setLinkedProjectedId(undefined);
@@ -476,18 +452,10 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
     setBonusValueStr('');
     setBonusReason('');
     setNotes('');
-    setIsFuturePayment(defaultFuture);
     setPaymentDate(getSuggestedBiweeklyDate(todayYmd, 'plus15'));
     setPaymentDateManual(false);
     setRouteKmStr('');
     setFormError('');
-    try {
-      setSyncToDashboard(
-        defaultFuture ? false : localStorage.getItem('mochilinha_pkg_sync_dash') === 'true'
-      );
-    } catch {
-      setSyncToDashboard(false);
-    }
   }, [isOpen, initialItem, duplicateFrom]);
 
   if (!isOpen) return null;
@@ -663,7 +631,7 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
       setFormError('Informe a quantidade de pacotes carregados ou entregues.');
       return;
     }
-    if (isFuturePayment && !paymentDate) {
+    if (!paymentDate) {
       setFormError('Selecione a data prevista de recebimento.');
       return;
     }
@@ -672,7 +640,6 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
     const nowIso = new Date().toISOString();
     const resolvedLoaded = formLoaded > 0 ? formLoaded : formDelivered + formFailed;
     const parsedKm = Math.max(0, Math.round(parseDecimalInput(routeKmStr) * 100) / 100);
-    const effectiveSyncToDashboard = isFuturePayment ? false : syncToDashboard;
 
     const payload: PackageRouteEntry = {
       id: editingId || `pkg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -691,25 +658,16 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
       totalAmount: formTotalAmount,
       routeKm: parsedKm > 0 ? parsedKm : undefined,
       notes: notes.trim() || undefined,
-      linkedEntryId: effectiveSyncToDashboard ? linkedEntryId : undefined,
-      isFuturePayment,
-      paymentDate: isFuturePayment ? paymentDate : undefined,
-      linkedProjectedId: isFuturePayment ? linkedProjectedId : undefined,
+      linkedEntryId: linkedEntryId,
+      isFuturePayment: true,
+      paymentDate,
+      linkedProjectedId,
       createdAt: existing?.createdAt || nowIso,
       updatedAt: nowIso,
     };
 
-    try {
-      localStorage.setItem('mochilinha_pkg_future_mode', String(isFuturePayment));
-      if (!isFuturePayment) {
-        localStorage.setItem('mochilinha_pkg_sync_dash', String(syncToDashboard));
-      }
-    } catch {
-      // ignore storage errors
-    }
-
     const saveOptions = {
-      syncToDashboard: effectiveSyncToDashboard,
+      syncToDashboard: false,
       routeKm: parsedKm,
     };
 
@@ -1396,133 +1354,75 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
             </div>
           </div>
 
-          {/* Modo de Recebimento: Pagamento Futuro (Quinzenal) vs Imediato */}
-          <div
-            className={`rounded-2xl p-3.5 sm:p-4 border ${
-              isFuturePayment ? 'border-sky-500/50' : dividerBorder
-            } flex flex-col gap-3`}
-          >
+          {/* Modo de Recebimento: Somente Pagamento Futuro */}
+          <div className="rounded-2xl p-3.5 sm:p-4 border border-sky-500/50 flex flex-col gap-3">
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-2">
-                <Clock className={`w-4 h-4 shrink-0 ${isFuturePayment ? 'text-sky-400' : mutedText}`} />
+                <Clock className="w-4 h-4 shrink-0 text-sky-400" />
                 <div>
-                  <div className="text-xs font-black uppercase tracking-wider">Modo de Recebimento</div>
+                  <div className="text-xs font-black uppercase tracking-wider">
+                    Modo de Recebimento · Pagamento Futuro
+                  </div>
                   <div className={`text-[11px] ${mutedText}`}>
-                    Defina se o pagamento é futuro (quinzenal) ou imediato
+                    Recebimento programado (quinzenal ou semanal) em Lançamentos Futuros
                   </div>
                 </div>
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  setIsFuturePayment(true);
-                  if (!paymentDate) {
-                    setPaymentDate(getSuggestedBiweeklyDate(formDate, 'plus15'));
-                  }
-                }}
-                className={`min-h-[42px] px-3 py-2 rounded-xl border text-xs font-black cursor-pointer whitespace-nowrap transition-colors ${
-                  isFuturePayment
-                    ? 'border-sky-500 text-sky-400 bg-sky-500/10'
-                    : `${dividerBorder} ${mutedText} hover:border-sky-500/40`
-                }`}
-              >
-                Pagamento Futuro
-              </button>
+            <div className={`flex flex-col gap-2.5 pt-2.5 border-t ${dividerBorder}`}>
+              <div>
+                <label className="block text-xs font-bold mb-1.5 text-sky-400">
+                  Data Prevista de Recebimento
+                </label>
+                <input
+                  type="date"
+                  value={paymentDate}
+                  onChange={e => {
+                    setPaymentDate(e.target.value);
+                    setPaymentDateManual(true);
+                  }}
+                  required
+                  className={`w-full min-h-[44px] px-3 py-2 rounded-xl text-sm font-bold outline-none ${inputSurface}`}
+                />
+              </div>
 
-              <button
-                type="button"
-                onClick={() => setIsFuturePayment(false)}
-                className={`min-h-[42px] px-3 py-2 rounded-xl border text-xs font-black cursor-pointer whitespace-nowrap transition-colors ${
-                  !isFuturePayment
-                    ? 'border-[#FF6A1A] text-[#FF6A1A] bg-[#FF6A1A]/10'
-                    : `${dividerBorder} ${mutedText} hover:border-[#FF6A1A]/40`
-                }`}
-              >
-                Ganho Imediato
-              </button>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <span className={`text-[11px] font-semibold ${mutedText}`}>Atalhos quinzenais:</span>
+                {[
+                  { id: 'plus7' as const, label: '+7 dias' },
+                  { id: 'plus15' as const, label: '+15 dias' },
+                  { id: 'day10' as const, label: 'Dia 10' },
+                  { id: 'day20' as const, label: 'Dia 20' },
+                ].map(preset => {
+                  const targetYmd = getSuggestedBiweeklyDate(formDate, preset.id);
+                  const isSelected = paymentDate === targetYmd;
+                  return (
+                    <button
+                      key={preset.id}
+                      type="button"
+                      onClick={() => {
+                        setPaymentDate(targetYmd);
+                        setPaymentDateManual(true);
+                      }}
+                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer whitespace-nowrap tabular-nums ${
+                        isSelected
+                          ? 'border-sky-500 text-sky-400 bg-sky-500/10'
+                          : `${dividerBorder} ${mutedText} hover:border-sky-500/50`
+                      }`}
+                    >
+                      {preset.label} ({formatShortBr(targetYmd)})
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="rounded-xl p-2.5 border border-sky-500/35 text-[11px] leading-relaxed text-sky-400">
+                Esta rota <strong>não entra no histórico atual nem nos ganhos atuais</strong>. Ela será salva em{' '}
+                <strong>Lançamentos Futuros (Faturamento Previsto)</strong> para{' '}
+                <strong className="tabular-nums">{paymentDate ? formatFullBr(paymentDate) : 'a data informada'}</strong>.
+              </div>
             </div>
-
-            {isFuturePayment ? (
-              <div className={`flex flex-col gap-2.5 pt-2.5 border-t ${dividerBorder}`}>
-                <div>
-                  <label className="block text-xs font-bold mb-1.5 text-sky-400">
-                    Data Prevista de Recebimento (Quinzenal)
-                  </label>
-                  <input
-                    type="date"
-                    value={paymentDate}
-                    onChange={e => {
-                      setPaymentDate(e.target.value);
-                      setPaymentDateManual(true);
-                    }}
-                    required={isFuturePayment}
-                    className={`w-full min-h-[44px] px-3 py-2 rounded-xl text-sm font-bold outline-none ${inputSurface}`}
-                  />
-                </div>
-
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <span className={`text-[11px] font-semibold ${mutedText}`}>Atalhos quinzenais:</span>
-                  {[
-                    { id: 'plus15' as const, label: '+15 dias' },
-                    { id: '16_01' as const, label: 'Dia 16 / 01' },
-                    { id: '20_05' as const, label: 'Dia 20 / 05' },
-                  ].map(preset => {
-                    const targetYmd = getSuggestedBiweeklyDate(formDate, preset.id);
-                    const isSelected = paymentDate === targetYmd;
-                    return (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => {
-                          setPaymentDate(targetYmd);
-                          setPaymentDateManual(true);
-                        }}
-                        className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer whitespace-nowrap tabular-nums ${
-                          isSelected
-                            ? 'border-sky-500 text-sky-400 bg-sky-500/10'
-                            : `${dividerBorder} ${mutedText} hover:border-sky-500/50`
-                        }`}
-                      >
-                        {preset.label} ({formatShortBr(targetYmd)})
-                      </button>
-                    );
-                  })}
-                </div>
-
-                <div className="rounded-xl p-2.5 border border-sky-500/35 text-[11px] leading-relaxed text-sky-400">
-                  Esta rota <strong>não entra no histórico atual nem nos ganhos atuais</strong>. Ela será salva em{' '}
-                  <strong>Lançamentos Futuros (Faturamento Previsto)</strong> para{' '}
-                  <strong className="tabular-nums">{paymentDate ? formatFullBr(paymentDate) : 'a data informada'}</strong>.
-                </div>
-              </div>
-            ) : (
-              <div className={`flex items-center justify-between gap-3 pt-2.5 border-t ${dividerBorder}`}>
-                <div>
-                  <div className="text-xs font-bold">Lançar ganho também no Painel & Histórico</div>
-                  <div className={`text-[11px] ${mutedText}`}>
-                    Ative se quiser que este valor entre no faturamento geral automaticamente
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={syncToDashboard}
-                  onClick={() => setSyncToDashboard(prev => !prev)}
-                  className={`w-12 h-7 rounded-full transition-colors p-1 cursor-pointer shrink-0 ${
-                    syncToDashboard ? 'bg-[#FF6A1A]' : isDark ? 'bg-neutral-800' : 'bg-slate-300'
-                  }`}
-                >
-                  <span
-                    className={`block w-5 h-5 rounded-full bg-white transition-transform ${
-                      syncToDashboard ? 'translate-x-5' : 'translate-x-0'
-                    }`}
-                  />
-                </button>
-              </div>
-            )}
           </div>
 
           {/* Observações */}
