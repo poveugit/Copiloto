@@ -83,6 +83,9 @@ export interface PackageRouteEntry {
   routeKm?: number;
   notes?: string;
   linkedEntryId?: number;
+  isFuturePayment?: boolean; // true quando pagamento é futuro/quinzenal (entra apenas em Lançamentos Futuros)
+  paymentDate?: string; // YYYY-MM-DD (data prevista de recebimento)
+  linkedProjectedId?: string; // ID do item vinculado em projectedRevenues
   createdAt: string;
   updatedAt: string;
 }
@@ -2518,6 +2521,10 @@ export async function downloadCloudDataToLocal(
   }
   for (const r of remote.packageRoutes || []) {
     if (r && !delPackageRouteSet.has(String(r.id))) {
+      const existing = pkgDownloadMap.get(String(r.id));
+      if (existing?.updatedAt && r.updatedAt && existing.updatedAt > r.updatedAt) {
+        continue;
+      }
       pkgDownloadMap.set(String(r.id), r);
     }
   }

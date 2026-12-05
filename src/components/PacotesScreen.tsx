@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Capacitor } from '@capacitor/core';
 import {
@@ -25,11 +25,13 @@ import {
   Calculator,
   ArrowRightLeft,
   ArrowRight,
+  Clock,
 } from 'lucide-react';
 import {
   DEFAULT_PACKAGE_COMPANY_PRESETS,
   PackageBonusType,
   PackageRouteEntry,
+  ProjectedRevenueItem,
 } from '../services/supabaseSync';
 import { QuickCalculatorModal } from './QuickCalculatorModal';
 import { buildFlexReportPdf } from '../utils/flexReportPdf';
@@ -60,6 +62,7 @@ export interface PackageRouteModalProps {
 interface PacotesScreenProps {
   isDark: boolean;
   routes: PackageRouteEntry[];
+  projectedRevenues?: ProjectedRevenueItem[];
   companyPresets?: string[];
   onUpdateCompanyPresets?: (nextPresets: string[]) => void | Promise<void>;
   currentOdometer?: number;
@@ -168,6 +171,22 @@ function getFortnightBounds(ym: string, half: 1 | 2): { start: string; end: stri
   return { start: `${ym}-16`, end: `${ym}-${lastDay}` };
 }
 
+function getSuggestedBiweeklyDate(
+  routeYmd: string,
+  scheme: 'plus15' | '16_01' | '20_05'
+): string {
+  const base = /^\d{4}-\d{2}-\d{2}$/.test(routeYmd) ? routeYmd : getLocalTodayYmd();
+  if (scheme === 'plus15') {
+    return addDaysYmd(base, 15);
+  }
+  const ym = base.slice(0, 7);
+  const day = Number(base.slice(8, 10)) || 1;
+  if (scheme === '16_01') {
+    return day <= 15 ? `${ym}-16` : `${shiftMonthYm(ym, 1)}-01`;
+  }
+  return day <= 15 ? `${ym}-20` : `${shiftMonthYm(ym, 1)}-05`;
+}
+
 function formatShortBr(ymd: string): string {
   const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(ymd);
   if (!match) return ymd;
@@ -186,6 +205,35 @@ function formatDatePt(ymd: string): string {
   const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0);
   const weekDays = ['Dom', 'Seg', 'Ter', 'Qua', 'Qui', 'Sex', 'Sáb'];
   return `${m[3]}/${m[2]}/${m[1]} · ${weekDays[d.getDay()] || ''}`;
+}
+
+const PT_MONTHS_SHORT = ['JAN', 'FEV', 'MAR', 'ABR', 'MAI', 'JUN', 'JUL', 'AGO', 'SET', 'OUT', 'NOV', 'DEZ'];
+const PT_WEEKDAYS_SHORT = ['DOM', 'SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SÁB'];
+const PT_WEEKDAYS_FULL = ['Domingo', 'Segunda', 'Terça', 'Quarta', 'Quinta', 'Sexta', 'Sábado'];
+
+function getFlexDateMeta(ymd: string) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(ymd || ''));
+  if (!m) {
+    return {
+      dayNum: '--',
+      monthLabel: '',
+      weekDayShort: '',
+      weekDayFull: '',
+      fullBr: ymd || '',
+    };
+  }
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const da = Number(m[3]);
+  const d = new Date(y, mo - 1, da, 12, 0, 0);
+  const dow = d.getDay();
+  return {
+    dayNum: m[3],
+    monthLabel: `${PT_MONTHS_SHORT[mo - 1] || m[2]}/${m[1].slice(2)}`,
+    weekDayShort: PT_WEEKDAYS_SHORT[dow] || '',
+    weekDayFull: PT_WEEKDAYS_FULL[dow] || '',
+    fullBr: `${m[3]}/${m[2]}/${m[1]}`,
+  };
 }
 
 function fmtMoney(v: number): string {
@@ -246,6 +294,7 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
 }) => {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [linkedEntryId, setLinkedEntryId] = useState<number | undefined>(undefined);
+  const [linkedProjectedId, setLinkedProjectedId] = useState<string | undefined>(undefined);
   const [formDate, setFormDate] = useState<string>(() => getLocalTodayYmd());
   const [formRouteName, setFormRouteName] = useState<string>('Flex');
   const [loadedStr, setLoadedStr] = useState<string>('');
@@ -257,6 +306,11 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
   const [bonusValueStr, setBonusValueStr] = useState<string>('');
   const [bonusReason, setBonusReason] = useState<string>('');
   const [notes, setNotes] = useState<string>('');
+  const [isFuturePayment, setIsFuturePayment] = useState<boolean>(true);
+  const [paymentDate, setPaymentDate] = useState<string>(() =>
+    getSuggestedBiweeklyDate(getLocalTodayYmd(), 'plus15')
+  );
+  const [paymentDateManual, setPaymentDateManual] = useState<boolean>(false);
   const [syncToDashboard, setSyncToDashboard] = useState<boolean>(false);
   const [routeKmStr, setRouteKmStr] = useState<string>('');
   const [showKmCalcModal, setShowKmCalcModal] = useState<boolean>(false);
@@ -299,8 +353,30 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
     return list;
   }, [routes]);
 
+  const wasOpenRef = useRef<boolean>(false);
+  const initSessionKeyRef = useRef<string>('');
+  const isSubmittingRef = useRef<boolean>(false);
+
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      wasOpenRef.current = false;
+      initSessionKeyRef.current = '';
+      isSubmittingRef.current = false;
+      return;
+    }
+
+    const sessionKey = initialItem
+      ? `edit:${initialItem.id}:${initialItem.updatedAt || ''}`
+      : duplicateFrom
+      ? `dup:${duplicateFrom.id}`
+      : 'new';
+    if (wasOpenRef.current && initSessionKeyRef.current === sessionKey) {
+      return;
+    }
+    wasOpenRef.current = true;
+    initSessionKeyRef.current = sessionKey;
+    isSubmittingRef.current = false;
+
     setIsEditingCompanies(false);
     setNewCompanyInput('');
     setEditingCompanyIdx(null);
@@ -312,9 +388,15 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
     setIsSavingTransfer(false);
 
     if (initialItem) {
+      const initialFuture =
+        initialItem.isFuturePayment !== undefined
+          ? Boolean(initialItem.isFuturePayment)
+          : Boolean(initialItem.linkedProjectedId);
+      const baseDate = initialItem.date || getLocalTodayYmd();
       setEditingId(initialItem.id);
       setLinkedEntryId(initialItem.linkedEntryId);
-      setFormDate(initialItem.date || getLocalTodayYmd());
+      setLinkedProjectedId(initialItem.linkedProjectedId);
+      setFormDate(baseDate);
       setFormRouteName(initialItem.routeName || 'Flex');
       setLoadedStr(String(initialItem.loadedPackages ?? 0));
       setDeliveredStr(String(initialItem.deliveredPackages ?? 0));
@@ -325,16 +407,27 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
       setBonusValueStr(initialItem.bonusValue ? String(initialItem.bonusValue) : '');
       setBonusReason(initialItem.bonusReason || '');
       setNotes(initialItem.notes || '');
-      setSyncToDashboard(Boolean(initialItem.linkedEntryId));
+      setIsFuturePayment(initialFuture);
+      setPaymentDate(
+        initialItem.paymentDate || getSuggestedBiweeklyDate(baseDate, 'plus15')
+      );
+      setPaymentDateManual(Boolean(initialItem.paymentDate));
+      setSyncToDashboard(initialFuture ? false : Boolean(initialItem.linkedEntryId));
       setRouteKmStr(initialItem.routeKm && initialItem.routeKm > 0 ? String(initialItem.routeKm) : '');
       setFormError('');
       return;
     }
 
     if (duplicateFrom) {
+      const todayYmd = getLocalTodayYmd();
+      const dupFuture =
+        duplicateFrom.isFuturePayment !== undefined
+          ? Boolean(duplicateFrom.isFuturePayment)
+          : true;
       setEditingId(null);
       setLinkedEntryId(undefined);
-      setFormDate(getLocalTodayYmd());
+      setLinkedProjectedId(undefined);
+      setFormDate(todayYmd);
       setFormRouteName(duplicateFrom.routeName || 'Flex');
       setLoadedStr(String(duplicateFrom.loadedPackages ?? 0));
       setDeliveredStr(String(duplicateFrom.deliveredPackages ?? 0));
@@ -345,10 +438,15 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
       setBonusValueStr(duplicateFrom.bonusValue ? String(duplicateFrom.bonusValue) : '');
       setBonusReason(duplicateFrom.bonusReason || '');
       setNotes(duplicateFrom.notes || '');
+      setIsFuturePayment(dupFuture);
+      setPaymentDate(getSuggestedBiweeklyDate(todayYmd, 'plus15'));
+      setPaymentDateManual(false);
       setRouteKmStr('');
       setFormError('');
       try {
-        setSyncToDashboard(localStorage.getItem('mochilinha_pkg_sync_dash') === 'true');
+        setSyncToDashboard(
+          dupFuture ? false : localStorage.getItem('mochilinha_pkg_sync_dash') === 'true'
+        );
       } catch {
         setSyncToDashboard(false);
       }
@@ -356,9 +454,18 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
     }
 
     const latestRoute = [...routes].sort((a, b) => b.date.localeCompare(a.date))[0];
+    const todayYmd = getLocalTodayYmd();
+    let defaultFuture = true;
+    try {
+      const savedFuturePref = localStorage.getItem('mochilinha_pkg_future_mode');
+      if (savedFuturePref === 'false') defaultFuture = false;
+    } catch {
+      defaultFuture = true;
+    }
     setEditingId(null);
     setLinkedEntryId(undefined);
-    setFormDate(getLocalTodayYmd());
+    setLinkedProjectedId(undefined);
+    setFormDate(todayYmd);
     setFormRouteName(latestRoute?.routeName || resolvedInitialPresets[0] || 'Flex');
     setLoadedStr('');
     setDeliveredStr('');
@@ -369,14 +476,19 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
     setBonusValueStr('');
     setBonusReason('');
     setNotes('');
+    setIsFuturePayment(defaultFuture);
+    setPaymentDate(getSuggestedBiweeklyDate(todayYmd, 'plus15'));
+    setPaymentDateManual(false);
     setRouteKmStr('');
     setFormError('');
     try {
-      setSyncToDashboard(localStorage.getItem('mochilinha_pkg_sync_dash') === 'true');
+      setSyncToDashboard(
+        defaultFuture ? false : localStorage.getItem('mochilinha_pkg_sync_dash') === 'true'
+      );
     } catch {
       setSyncToDashboard(false);
     }
-  }, [isOpen, initialItem, duplicateFrom, routes, resolvedInitialPresets]);
+  }, [isOpen, initialItem, duplicateFrom]);
 
   if (!isOpen) return null;
 
@@ -530,9 +642,15 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
     payload: PackageRouteEntry,
     options: { syncToDashboard: boolean; routeKm?: number }
   ) => {
-    await onSaveRoute(payload, options);
-    onSaved?.(payload.date);
-    onClose();
+    if (isSubmittingRef.current) return;
+    isSubmittingRef.current = true;
+    try {
+      await onSaveRoute(payload, options);
+      onSaved?.(payload.date);
+      onClose();
+    } finally {
+      isSubmittingRef.current = false;
+    }
   };
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -545,11 +663,16 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
       setFormError('Informe a quantidade de pacotes carregados ou entregues.');
       return;
     }
+    if (isFuturePayment && !paymentDate) {
+      setFormError('Selecione a data prevista de recebimento.');
+      return;
+    }
 
     const existing = editingId ? routes.find(r => r.id === editingId) : undefined;
     const nowIso = new Date().toISOString();
     const resolvedLoaded = formLoaded > 0 ? formLoaded : formDelivered + formFailed;
     const parsedKm = Math.max(0, Math.round(parseDecimalInput(routeKmStr) * 100) / 100);
+    const effectiveSyncToDashboard = isFuturePayment ? false : syncToDashboard;
 
     const payload: PackageRouteEntry = {
       id: editingId || `pkg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
@@ -568,19 +691,25 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
       totalAmount: formTotalAmount,
       routeKm: parsedKm > 0 ? parsedKm : undefined,
       notes: notes.trim() || undefined,
-      linkedEntryId: syncToDashboard ? linkedEntryId : undefined,
+      linkedEntryId: effectiveSyncToDashboard ? linkedEntryId : undefined,
+      isFuturePayment,
+      paymentDate: isFuturePayment ? paymentDate : undefined,
+      linkedProjectedId: isFuturePayment ? linkedProjectedId : undefined,
       createdAt: existing?.createdAt || nowIso,
       updatedAt: nowIso,
     };
 
     try {
-      localStorage.setItem('mochilinha_pkg_sync_dash', String(syncToDashboard));
+      localStorage.setItem('mochilinha_pkg_future_mode', String(isFuturePayment));
+      if (!isFuturePayment) {
+        localStorage.setItem('mochilinha_pkg_sync_dash', String(syncToDashboard));
+      }
     } catch {
       // ignore storage errors
     }
 
     const saveOptions = {
-      syncToDashboard,
+      syncToDashboard: effectiveSyncToDashboard,
       routeKm: parsedKm,
     };
 
@@ -782,7 +911,13 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
               <input
                 type="date"
                 value={formDate}
-                onChange={e => setFormDate(e.target.value)}
+                onChange={e => {
+                  const nextDate = e.target.value;
+                  setFormDate(nextDate);
+                  if (!paymentDateManual && nextDate) {
+                    setPaymentDate(getSuggestedBiweeklyDate(nextDate, 'plus15'));
+                  }
+                }}
                 required
                 className={`w-full min-h-[44px] px-3 py-2.5 rounded-xl text-sm outline-none ${inputSurface}`}
               />
@@ -1261,31 +1396,133 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
             </div>
           </div>
 
-          {/* Sincronizar com Saldo / Histórico do Painel */}
-          <div className={`rounded-2xl p-3.5 border ${dividerBorder} flex flex-col gap-2.5`}>
-            <div className="flex items-center justify-between gap-3">
-              <div>
-                <div className="text-xs font-bold">Lançar ganho também no Painel & Histórico</div>
-                <div className={`text-[11px] ${mutedText}`}>
-                  Ative se quiser que este valor entre no faturamento geral automaticamente
+          {/* Modo de Recebimento: Pagamento Futuro (Quinzenal) vs Imediato */}
+          <div
+            className={`rounded-2xl p-3.5 sm:p-4 border ${
+              isFuturePayment ? 'border-sky-500/50' : dividerBorder
+            } flex flex-col gap-3`}
+          >
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <div className="flex items-center gap-2">
+                <Clock className={`w-4 h-4 shrink-0 ${isFuturePayment ? 'text-sky-400' : mutedText}`} />
+                <div>
+                  <div className="text-xs font-black uppercase tracking-wider">Modo de Recebimento</div>
+                  <div className={`text-[11px] ${mutedText}`}>
+                    Defina se o pagamento é futuro (quinzenal) ou imediato
+                  </div>
                 </div>
               </div>
+            </div>
+
+            <div className="grid grid-cols-2 gap-2">
               <button
                 type="button"
-                role="switch"
-                aria-checked={syncToDashboard}
-                onClick={() => setSyncToDashboard(prev => !prev)}
-                className={`w-12 h-7 rounded-full transition-colors p-1 cursor-pointer shrink-0 ${
-                  syncToDashboard ? 'bg-[#FF6A1A]' : isDark ? 'bg-neutral-800' : 'bg-slate-300'
+                onClick={() => {
+                  setIsFuturePayment(true);
+                  if (!paymentDate) {
+                    setPaymentDate(getSuggestedBiweeklyDate(formDate, 'plus15'));
+                  }
+                }}
+                className={`min-h-[42px] px-3 py-2 rounded-xl border text-xs font-black cursor-pointer whitespace-nowrap transition-colors ${
+                  isFuturePayment
+                    ? 'border-sky-500 text-sky-400 bg-sky-500/10'
+                    : `${dividerBorder} ${mutedText} hover:border-sky-500/40`
                 }`}
               >
-                <span
-                  className={`block w-5 h-5 rounded-full bg-white transition-transform ${
-                    syncToDashboard ? 'translate-x-5' : 'translate-x-0'
-                  }`}
-                />
+                Pagamento Futuro
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setIsFuturePayment(false)}
+                className={`min-h-[42px] px-3 py-2 rounded-xl border text-xs font-black cursor-pointer whitespace-nowrap transition-colors ${
+                  !isFuturePayment
+                    ? 'border-[#FF6A1A] text-[#FF6A1A] bg-[#FF6A1A]/10'
+                    : `${dividerBorder} ${mutedText} hover:border-[#FF6A1A]/40`
+                }`}
+              >
+                Ganho Imediato
               </button>
             </div>
+
+            {isFuturePayment ? (
+              <div className={`flex flex-col gap-2.5 pt-2.5 border-t ${dividerBorder}`}>
+                <div>
+                  <label className="block text-xs font-bold mb-1.5 text-sky-400">
+                    Data Prevista de Recebimento (Quinzenal)
+                  </label>
+                  <input
+                    type="date"
+                    value={paymentDate}
+                    onChange={e => {
+                      setPaymentDate(e.target.value);
+                      setPaymentDateManual(true);
+                    }}
+                    required={isFuturePayment}
+                    className={`w-full min-h-[44px] px-3 py-2 rounded-xl text-sm font-bold outline-none ${inputSurface}`}
+                  />
+                </div>
+
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className={`text-[11px] font-semibold ${mutedText}`}>Atalhos quinzenais:</span>
+                  {[
+                    { id: 'plus15' as const, label: '+15 dias' },
+                    { id: '16_01' as const, label: 'Dia 16 / 01' },
+                    { id: '20_05' as const, label: 'Dia 20 / 05' },
+                  ].map(preset => {
+                    const targetYmd = getSuggestedBiweeklyDate(formDate, preset.id);
+                    const isSelected = paymentDate === targetYmd;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        onClick={() => {
+                          setPaymentDate(targetYmd);
+                          setPaymentDateManual(true);
+                        }}
+                        className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer whitespace-nowrap tabular-nums ${
+                          isSelected
+                            ? 'border-sky-500 text-sky-400 bg-sky-500/10'
+                            : `${dividerBorder} ${mutedText} hover:border-sky-500/50`
+                        }`}
+                      >
+                        {preset.label} ({formatShortBr(targetYmd)})
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="rounded-xl p-2.5 border border-sky-500/35 text-[11px] leading-relaxed text-sky-400">
+                  Esta rota <strong>não entra no histórico atual nem nos ganhos atuais</strong>. Ela será salva em{' '}
+                  <strong>Lançamentos Futuros (Faturamento Previsto)</strong> para{' '}
+                  <strong className="tabular-nums">{paymentDate ? formatFullBr(paymentDate) : 'a data informada'}</strong>.
+                </div>
+              </div>
+            ) : (
+              <div className={`flex items-center justify-between gap-3 pt-2.5 border-t ${dividerBorder}`}>
+                <div>
+                  <div className="text-xs font-bold">Lançar ganho também no Painel & Histórico</div>
+                  <div className={`text-[11px] ${mutedText}`}>
+                    Ative se quiser que este valor entre no faturamento geral automaticamente
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={syncToDashboard}
+                  onClick={() => setSyncToDashboard(prev => !prev)}
+                  className={`w-12 h-7 rounded-full transition-colors p-1 cursor-pointer shrink-0 ${
+                    syncToDashboard ? 'bg-[#FF6A1A]' : isDark ? 'bg-neutral-800' : 'bg-slate-300'
+                  }`}
+                >
+                  <span
+                    className={`block w-5 h-5 rounded-full bg-white transition-transform ${
+                      syncToDashboard ? 'translate-x-5' : 'translate-x-0'
+                    }`}
+                  />
+                </button>
+              </div>
+            )}
           </div>
 
           {/* Observações */}
@@ -2492,6 +2729,7 @@ const FlexReportModal: React.FC<FlexReportModalProps> = ({
 export const PacotesScreen: React.FC<PacotesScreenProps> = ({
   isDark,
   routes,
+  projectedRevenues,
   companyPresets,
   onUpdateCompanyPresets,
   currentOdometer,
@@ -2524,6 +2762,9 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
     ? 'bg-black border border-neutral-800 text-white focus:border-[#FF6A1A]'
     : 'bg-white border border-slate-300 text-slate-900 focus:border-[#FF6A1A]';
 
+  const todayYmd = getLocalTodayYmd();
+  const yesterdayYmd = addDaysYmd(todayYmd, -1);
+
   // Distinct route names for filtering
   const availableRouteNames = useMemo(() => {
     const names = new Set<string>();
@@ -2552,6 +2793,14 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
       .sort((a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt));
   }, [routes, periodMode, selectedMonth, routeFilter, searchQuery]);
 
+  const projectedMap = useMemo(() => {
+    const map = new Map<string, ProjectedRevenueItem>();
+    for (const p of projectedRevenues || []) {
+      map.set(String(p.id), p);
+    }
+    return map;
+  }, [projectedRevenues]);
+
   const summary = useMemo(() => {
     let loaded = 0;
     let delivered = 0;
@@ -2560,6 +2809,8 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
     let bonusTotal = 0;
     let grandTotal = 0;
     let bonusRoutesCount = 0;
+    let futurePendingTotal = 0;
+    let futurePendingCount = 0;
 
     for (const r of filteredRoutes) {
       loaded += Number(r.loadedPackages) || 0;
@@ -2569,6 +2820,16 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
       bonusTotal += Number(r.bonusAmount) || 0;
       grandTotal += Number(r.totalAmount) || 0;
       if (r.hasBonus && (Number(r.bonusAmount) || 0) > 0) bonusRoutesCount += 1;
+
+      if (r.isFuturePayment) {
+        const linkedProj = r.linkedProjectedId ? projectedMap.get(r.linkedProjectedId) : undefined;
+        const isAlreadyRealized = linkedProj?.status === 'realized' || Boolean(r.linkedEntryId);
+        const isCancelled = linkedProj?.status === 'cancelled';
+        if (!isAlreadyRealized && !isCancelled) {
+          futurePendingTotal += Number(r.totalAmount) || 0;
+          futurePendingCount += 1;
+        }
+      }
     }
 
     const denominator = loaded > 0 ? loaded : delivered + failed;
@@ -2585,11 +2846,13 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
       bonusTotal,
       grandTotal,
       bonusRoutesCount,
+      futurePendingTotal,
+      futurePendingCount,
       deliveryRatePct,
       avgRatePerDelivered,
       avgTotalPerDelivered,
     };
-  }, [filteredRoutes]);
+  }, [filteredRoutes, projectedMap]);
 
   const openCreateModal = () => {
     setEditingItem(null);
@@ -2748,6 +3011,11 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
               Base {fmtMoney(summary.baseTotal)}
               {summary.bonusTotal > 0 ? ` · Bônus ${fmtMoney(summary.bonusTotal)}` : ''}
             </div>
+            {summary.futurePendingTotal > 0 && (
+              <div className="text-[11px] font-bold text-sky-400 tabular-nums mt-0.5 truncate">
+                A receber futuro: {fmtMoney(summary.futurePendingTotal)}
+              </div>
+            )}
           </div>
         </div>
       </div>
@@ -2857,58 +3125,171 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
             const denom = loaded > 0 ? loaded : delivered + failed;
             const pct = denom > 0 ? (delivered / denom) * 100 : 0;
             const isConfirmingDelete = confirmDeleteId === item.id;
+            const dateMeta = getFlexDateMeta(item.date);
+            const isTodayRoute = item.date === todayYmd;
+            const isYesterdayRoute = item.date === yesterdayYmd;
+
+            const dateBoxClass = isTodayRoute
+              ? 'border-[#FF6A1A]/70 bg-[#FF6A1A]/12 text-[#FF6A1A]'
+              : isYesterdayRoute
+              ? 'border-amber-500/50 bg-amber-500/10 text-amber-400'
+              : isDark
+              ? 'border-neutral-700/90 bg-neutral-900/75 text-slate-100'
+              : 'border-slate-300 bg-slate-100/90 text-slate-900';
+
+            const dateBoxTopLabel = isTodayRoute
+              ? 'HOJE'
+              : isYesterdayRoute
+              ? 'ONTEM'
+              : dateMeta.weekDayShort;
 
             return (
               <div
                 key={item.id}
-                className={`rounded-2xl p-4 sm:p-5 flex flex-col gap-3.5 transition-colors ${surfaceCard}`}
+                className={`rounded-2xl p-4 sm:p-5 flex flex-col gap-3.5 transition-colors ${surfaceCard} ${
+                  isTodayRoute ? (isDark ? 'border-[#FF6A1A]/45' : 'border-[#FF6A1A]/55') : ''
+                }`}
               >
-                {/* Top row: Date + Route Name + Total */}
-                <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-sm sm:text-base font-black truncate">{item.routeName}</span>
-                      <span className={`text-xs ${mutedText}`}>·</span>
-                      <span className={`text-xs font-semibold flex items-center gap-1 tabular-nums ${mutedText}`}>
-                        <Calendar className="w-3.5 h-3.5 shrink-0" />
-                        {formatDatePt(item.date)}
+                {/* Top row: Visual Date Block + Route Details + Total */}
+                <div className="flex items-start justify-between gap-3">
+                  <div className="flex items-start gap-3 min-w-0 flex-1">
+                    {/* Bloco Visual da Data */}
+                    <div
+                      className={`w-14 sm:w-[60px] rounded-xl border px-1.5 py-2 flex flex-col items-center justify-center shrink-0 tabular-nums ${dateBoxClass}`}
+                    >
+                      <span className="text-[10px] font-black tracking-wider leading-none">
+                        {dateBoxTopLabel}
                       </span>
-                      {item.routeKm && item.routeKm > 0 ? (
-                        <>
-                          <span className={`text-xs ${mutedText}`}>·</span>
-                          <span className="text-xs font-bold tabular-nums text-[#FF6A1A]">
-                            {item.routeKm.toLocaleString('pt-BR')} km
-                          </span>
-                        </>
-                      ) : null}
-                      {item.linkedEntryId && (
-                        <>
-                          <span className={`text-xs ${mutedText}`}>·</span>
-                          <span className="text-xs font-semibold text-sky-400">Sincronizado no Painel</span>
-                        </>
-                      )}
+                      <span className="text-xl sm:text-2xl font-black leading-tight mt-0.5">
+                        {dateMeta.dayNum}
+                      </span>
+                      <span
+                        className={`text-[10px] font-bold leading-none mt-0.5 ${
+                          isTodayRoute
+                            ? 'text-[#FF6A1A]'
+                            : isYesterdayRoute
+                            ? 'text-amber-400/90'
+                            : mutedText
+                        }`}
+                      >
+                        {dateMeta.monthLabel}
+                      </span>
                     </div>
 
-                    {item.hasBonus && item.bonusAmount > 0 && (
-                      <div className="flex items-center gap-1.5 text-xs text-amber-400 font-semibold mt-1">
-                        <Gift className="w-3.5 h-3.5 shrink-0" />
-                        <span className="tabular-nums">
-                          Bônus {fmtMoney(item.bonusAmount)}
-                          {item.bonusType === 'per_package'
-                            ? ` (+${fmtMoney(item.bonusValue)}/pct)`
-                            : ' (fixo na rota)'}
-                          {item.bonusReason ? ` · ${item.bonusReason}` : ''}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="text-sm sm:text-base font-black truncate">
+                          {item.routeName}
+                        </span>
+                        {item.routeKm && item.routeKm > 0 ? (
+                          <>
+                            <span className={`text-xs ${mutedText}`}>·</span>
+                            <span className="text-xs font-bold tabular-nums text-[#FF6A1A]">
+                              {item.routeKm.toLocaleString('pt-BR')} km
+                            </span>
+                          </>
+                        ) : null}
+                      </div>
+
+                      {/* Linha destacada da data da rota */}
+                      <div
+                        className={`flex items-center gap-1.5 mt-1 text-xs font-bold tabular-nums ${
+                          isTodayRoute
+                            ? 'text-[#FF6A1A]'
+                            : isYesterdayRoute
+                            ? 'text-amber-400'
+                            : isDark
+                            ? 'text-slate-200'
+                            : 'text-slate-800'
+                        }`}
+                      >
+                        <Calendar className="w-3.5 h-3.5 shrink-0" />
+                        <span>
+                          {isTodayRoute
+                            ? `Hoje · ${dateMeta.weekDayFull}, ${dateMeta.fullBr}`
+                            : isYesterdayRoute
+                            ? `Ontem · ${dateMeta.weekDayFull}, ${dateMeta.fullBr}`
+                            : `${dateMeta.weekDayFull}, ${dateMeta.fullBr}`}
                         </span>
                       </div>
-                    )}
+
+                      {/* Status de Recebimento Futuro / Painel */}
+                      {item.isFuturePayment && item.paymentDate ? (
+                        (() => {
+                          const linkedProj = item.linkedProjectedId
+                            ? projectedMap.get(item.linkedProjectedId)
+                            : undefined;
+                          const isRealized =
+                            linkedProj?.status === 'realized' || Boolean(item.linkedEntryId);
+                          const isCancelled = linkedProj?.status === 'cancelled';
+                          const daysUntilPay = diffDaysLocalYmd(todayYmd, item.paymentDate);
+                          const countdownLabel =
+                            daysUntilPay === 0
+                              ? 'receber hoje'
+                              : daysUntilPay === 1
+                              ? 'amanhã'
+                              : daysUntilPay > 1
+                              ? `em ${daysUntilPay} dias`
+                              : 'data prevista passou';
+
+                          return (
+                            <div className="mt-1 flex items-center gap-1.5 flex-wrap text-xs tabular-nums">
+                              {isRealized ? (
+                                <span className="font-semibold text-emerald-400">
+                                  Recebido em {formatFullBr(item.paymentDate)}
+                                </span>
+                              ) : isCancelled ? (
+                                <span className={`font-semibold ${mutedText}`}>
+                                  Lançamento futuro anulado
+                                </span>
+                              ) : (
+                                <span
+                                  className={`font-semibold flex items-center gap-1 ${
+                                    daysUntilPay < 0
+                                      ? 'text-rose-400'
+                                      : daysUntilPay === 0
+                                      ? 'text-amber-400'
+                                      : 'text-sky-400'
+                                  }`}
+                                >
+                                  <Clock className="w-3.5 h-3.5 shrink-0" />
+                                  <span>
+                                    Receb. {formatFullBr(item.paymentDate)} · {countdownLabel}
+                                  </span>
+                                </span>
+                              )}
+                            </div>
+                          );
+                        })()
+                      ) : (
+                        item.linkedEntryId && (
+                          <div className="mt-1 text-xs font-semibold text-sky-400">
+                            Sincronizado no Painel
+                          </div>
+                        )
+                      )}
+
+                      {item.hasBonus && item.bonusAmount > 0 && (
+                        <div className="flex items-center gap-1.5 text-xs text-amber-400 font-semibold mt-1">
+                          <Gift className="w-3.5 h-3.5 shrink-0" />
+                          <span className="tabular-nums">
+                            Bônus {fmtMoney(item.bonusAmount)}
+                            {item.bonusType === 'per_package'
+                              ? ` (+${fmtMoney(item.bonusValue)}/pct)`
+                              : ' (fixo na rota)'}
+                            {item.bonusReason ? ` · ${item.bonusReason}` : ''}
+                          </span>
+                        </div>
+                      )}
+                    </div>
                   </div>
 
-                  <div className="sm:text-right shrink-0">
-                    <div className="text-lg sm:text-xl font-black text-[#FF6A1A] tabular-nums">
+                  <div className="text-right shrink-0">
+                    <div className="text-base sm:text-xl font-black text-[#FF6A1A] tabular-nums whitespace-nowrap">
                       {fmtMoney(item.totalAmount)}
                     </div>
                     <div className={`text-[11px] tabular-nums ${mutedText}`}>
-                      Base {fmtMoney(item.baseAmount)} ({delivered} × {fmtMoney(item.ratePerPackage)})
+                      {delivered} × {fmtMoney(item.ratePerPackage)}
                     </div>
                   </div>
                 </div>
@@ -3039,7 +3420,11 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
         currentOdometer={currentOdometer}
         initialItem={editingItem}
         duplicateFrom={duplicateFromItem}
-        onClose={() => setIsFormOpen(false)}
+        onClose={() => {
+          setIsFormOpen(false);
+          setEditingItem(null);
+          setDuplicateFromItem(null);
+        }}
         onSaveRoute={onSaveRoute}
         onSaveRoutesBatch={onSaveRoutesBatch}
         onSaved={savedDate => {

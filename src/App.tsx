@@ -108,6 +108,7 @@ import {
   PackageRouteEntry,
   computeProjectedRevenueBalance,
   computeProjectedNetSummary,
+  shiftProjectedYmdDays,
   ExpenseRecurrenceType,
   AppDefinition,
   CategoryDefinition,
@@ -2015,12 +2016,26 @@ export default function App() {
     (appVal?: string) => {
       const target = (appVal || '').trim();
       if (target) {
-        const match = projectedChannels.find(c => c.id === target || c.name === target);
+        const match = projectedChannels.find(
+          c => c.id === target || c.name.toLowerCase() === target.toLowerCase()
+        );
         if (match) return match;
+        const appMatch = allApps.find(
+          a => a.id === target || a.name.toLowerCase() === target.toLowerCase()
+        );
+        if (appMatch) {
+          return {
+            id: appMatch.name,
+            name: appMatch.name,
+            icon: appMatch.icon || '📦',
+            isOverridden: false,
+          };
+        }
+        return { id: target, name: target, icon: '📦', isOverridden: false };
       }
       return projectedChannels[0] || { id: 'Particular', name: 'Particular', icon: '🛵', isOverridden: false };
     },
-    [projectedChannels]
+    [projectedChannels, allApps]
   );
 
   const allShifts = useMemo(() => {
@@ -3961,12 +3976,19 @@ export default function App() {
     const bal = computeProjectedRevenueBalance(item, todayStr());
     const realizedAmt = bal.remainingAmount > 0 ? bal.remainingAmount : Number(item.amount) || 0;
     const resolvedChannel = resolveProjectedChannel(item.app);
+    const currentRoutes: PackageRouteEntry[] = Array.isArray(dbState.packageRoutes)
+      ? dbState.packageRoutes
+      : [];
+    const linkedPkgRoute = currentRoutes.find(r => r.linkedProjectedId === item.id);
+
     const newEntry: RideEntry = {
       id: Date.now(),
       date: item.date || todayStr(),
-      app: resolvedChannel.name || 'Particular',
+      app: linkedPkgRoute
+        ? `${linkedPkgRoute.routeName} (${linkedPkgRoute.deliveredPackages} pcts)`
+        : resolvedChannel.name || 'Particular',
       shift: 'integral',
-      km: 0,
+      km: linkedPkgRoute ? Math.max(0, Number(linkedPkgRoute.routeKm) || 0) : 0,
       revenue: realizedAmt,
       hours: 1,
     };
@@ -3981,10 +4003,17 @@ export default function App() {
         : p
     );
 
+    const updatedPkgRoutes = linkedPkgRoute
+      ? currentRoutes.map(r =>
+          r.id === linkedPkgRoute.id ? { ...r, linkedEntryId: newEntry.id } : r
+        )
+      : currentRoutes;
+
     persistAndEnqueueWorkManager({
       ...dbState,
       entries: [newEntry, ...dbState.entries],
       projectedRevenues: updatedProjected,
+      packageRoutes: updatedPkgRoutes,
     });
   };
 
@@ -4011,15 +4040,190 @@ export default function App() {
     const nextDeletedProjectedIds = Array.from(
       new Set([...(dbState.deletedProjectedRevenueIds || []).map(String), String(id)])
     );
+    const currentRoutes: PackageRouteEntry[] = Array.isArray(dbState.packageRoutes)
+      ? dbState.packageRoutes
+      : [];
+    const updatedRoutes = currentRoutes.map(r =>
+      r.linkedProjectedId === id ? { ...r, linkedProjectedId: undefined } : r
+    );
     persistAndEnqueueWorkManager({
       ...dbState,
       projectedRevenues: updatedList,
       deletedProjectedRevenueIds: nextDeletedProjectedIds,
+      packageRoutes: updatedRoutes,
     });
     setDeletingProjectedId(null);
   };
 
   // ================= PACOTES & ROTAS DO DIA HANDLERS =================
+  const syncPackageRouteEffects = (
+    route: PackageRouteEntry,
+    existingRoute: PackageRouteEntry | undefined,
+    options: { syncToDashboard: boolean; routeKm?: number } | undefined,
+    entrySeedOffset: number,
+    nextEntries: RideEntry[],
+    nextDeletedEntryIds: number[],
+    nextProjected: ProjectedRevenueItem[],
+    nextDeletedProjectedIds: string[]
+  ): {
+    savedRoute: PackageRouteEntry;
+    nextEntries: RideEntry[];
+    nextDeletedEntryIds: number[];
+    nextProjected: ProjectedRevenueItem[];
+    nextDeletedProjectedIds: string[];
+  } => {
+    const prevLinkedId = existingRoute?.linkedEntryId ?? route.linkedEntryId;
+    const prevProjectedId = existingRoute?.linkedProjectedId ?? route.linkedProjectedId;
+    let finalLinkedEntryId: number | undefined = prevLinkedId;
+    let finalLinkedProjectedId: string | undefined = prevProjectedId;
+
+    const formatShortYmd = (ymd: string) => {
+      const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(ymd || ''));
+      return m ? `${m[3]}/${m[2]}` : ymd;
+    };
+    const formatFullYmd = (ymd: string) => {
+      const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(ymd || ''));
+      return m ? `${m[3]}/${m[2]}/${m[1]}` : ymd;
+    };
+
+    if (route.isFuturePayment) {
+      const targetProjId = prevProjectedId || `proj_pkg_${route.id}`;
+      const existingProj = nextProjected.find(p => p.id === targetProjId);
+      const receiptDate = route.paymentDate || shiftProjectedYmdDays(route.date, 15);
+      const kmValue =
+        options?.routeKm !== undefined ? Math.max(0, Number(options.routeKm) || 0) : Math.max(0, Number(route.routeKm) || 0);
+      const projDesc = `Flex · ${route.routeName} (${route.deliveredPackages} pcts · rota ${formatShortYmd(route.date)})`;
+      const projNotesParts = [
+        `Rota ${formatFullYmd(route.date)}`,
+        `${route.deliveredPackages}/${route.loadedPackages} pcts`,
+        ...(kmValue > 0 ? [`${kmValue} km`] : []),
+        ...(route.notes ? [route.notes] : []),
+      ];
+      const projNotes = projNotesParts.join(' · ');
+
+      if (existingProj?.status === 'realized' && existingProj.realizedEntryId) {
+        finalLinkedEntryId = existingProj.realizedEntryId;
+        const appLabel = `${route.routeName} (${route.deliveredPackages} pcts)`;
+        nextEntries = nextEntries.map(e =>
+          e.id === finalLinkedEntryId
+            ? {
+                ...e,
+                date: receiptDate,
+                app: appLabel,
+                revenue: route.totalAmount,
+                km: kmValue > 0 ? kmValue : e.km,
+              }
+            : e
+        );
+      } else if (prevLinkedId) {
+        nextEntries = nextEntries.filter(e => e.id !== prevLinkedId);
+        nextDeletedEntryIds = Array.from(new Set([...nextDeletedEntryIds, prevLinkedId]));
+        finalLinkedEntryId = undefined;
+      } else {
+        finalLinkedEntryId = undefined;
+      }
+
+      const upsertedProj: ProjectedRevenueItem = {
+        id: targetProjId,
+        date: receiptDate,
+        startDate: receiptDate,
+        selectedDates: undefined,
+        workDays: 1,
+        dailyRate: route.totalAmount,
+        amount: route.totalAmount,
+        description: projDesc,
+        app: route.routeName,
+        status: existingProj?.status || 'pending',
+        notes: projNotes,
+        createdAt: existingProj?.createdAt || route.createdAt || new Date().toISOString(),
+        realizedEntryId: existingProj?.realizedEntryId,
+      };
+
+      const projExists = nextProjected.some(p => p.id === targetProjId);
+      nextProjected = projExists
+        ? nextProjected.map(p => (p.id === targetProjId ? upsertedProj : p))
+        : [upsertedProj, ...nextProjected];
+      nextDeletedProjectedIds = nextDeletedProjectedIds.filter(id => id !== targetProjId);
+      finalLinkedProjectedId = targetProjId;
+
+      return {
+        savedRoute: {
+          ...route,
+          paymentDate: receiptDate,
+          linkedEntryId: finalLinkedEntryId,
+          linkedProjectedId: finalLinkedProjectedId,
+        },
+        nextEntries,
+        nextDeletedEntryIds,
+        nextProjected,
+        nextDeletedProjectedIds,
+      };
+    }
+
+    // Caso não seja pagamento futuro: remove previsão futura vinculada caso existisse
+    if (prevProjectedId) {
+      nextProjected = nextProjected.filter(p => p.id !== prevProjectedId);
+      nextDeletedProjectedIds = Array.from(new Set([...nextDeletedProjectedIds, prevProjectedId]));
+      finalLinkedProjectedId = undefined;
+    }
+
+    if (options) {
+      if (options.syncToDashboard) {
+        const appLabel = `${route.routeName} (${route.deliveredPackages} pcts)`;
+        if (prevLinkedId && nextEntries.some(e => e.id === prevLinkedId)) {
+          finalLinkedEntryId = prevLinkedId;
+          nextEntries = nextEntries.map(e =>
+            e.id === prevLinkedId
+              ? {
+                  ...e,
+                  date: route.date,
+                  app: appLabel,
+                  revenue: route.totalAmount,
+                  km:
+                    options.routeKm !== undefined && options.routeKm > 0
+                      ? options.routeKm
+                      : e.km,
+                }
+              : e
+          );
+        } else {
+          finalLinkedEntryId = Date.now() + entrySeedOffset;
+          const newEntry: RideEntry = {
+            id: finalLinkedEntryId,
+            date: route.date,
+            app: appLabel,
+            shift: 'integral',
+            km: Math.max(0, Number(options.routeKm) || 0),
+            revenue: route.totalAmount,
+            hours: 1,
+          };
+          nextEntries = [newEntry, ...nextEntries];
+        }
+        nextDeletedEntryIds = nextDeletedEntryIds.filter(id => id !== finalLinkedEntryId);
+      } else if (prevLinkedId) {
+        nextEntries = nextEntries.filter(e => e.id !== prevLinkedId);
+        nextDeletedEntryIds = Array.from(new Set([...nextDeletedEntryIds, prevLinkedId]));
+        finalLinkedEntryId = undefined;
+      } else {
+        finalLinkedEntryId = undefined;
+      }
+    }
+
+    return {
+      savedRoute: {
+        ...route,
+        isFuturePayment: false,
+        paymentDate: undefined,
+        linkedEntryId: finalLinkedEntryId,
+        linkedProjectedId: finalLinkedProjectedId,
+      },
+      nextEntries,
+      nextDeletedEntryIds,
+      nextProjected,
+      nextDeletedProjectedIds,
+    };
+  };
+
   const handleSavePackageRoute = async (
     route: PackageRouteEntry,
     options: { syncToDashboard: boolean; routeKm?: number }
@@ -4028,63 +4232,32 @@ export default function App() {
       ? dbState.packageRoutes
       : [];
     const existingRoute = currentRoutes.find(r => r.id === route.id);
-    const prevLinkedId = existingRoute?.linkedEntryId ?? route.linkedEntryId;
 
-    let nextEntries = [...dbState.entries];
-    let nextDeletedEntryIds = [...(dbState.deletedEntryIds || [])];
-    let finalLinkedEntryId: number | undefined = undefined;
+    const res = syncPackageRouteEffects(
+      route,
+      existingRoute,
+      options,
+      0,
+      [...dbState.entries],
+      [...(dbState.deletedEntryIds || [])],
+      [...(dbState.projectedRevenues || [])],
+      [...(dbState.deletedProjectedRevenueIds || [])]
+    );
 
-    if (options.syncToDashboard) {
-      const appLabel = `${route.routeName} (${route.deliveredPackages} pcts)`;
-      if (prevLinkedId && nextEntries.some(e => e.id === prevLinkedId)) {
-        finalLinkedEntryId = prevLinkedId;
-        nextEntries = nextEntries.map(e =>
-          e.id === prevLinkedId
-            ? {
-                ...e,
-                date: route.date,
-                app: appLabel,
-                revenue: route.totalAmount,
-                km: options.routeKm !== undefined && options.routeKm > 0 ? options.routeKm : e.km,
-              }
-            : e
-        );
-      } else {
-        finalLinkedEntryId = Date.now();
-        const newEntry: RideEntry = {
-          id: finalLinkedEntryId,
-          date: route.date,
-          app: appLabel,
-          shift: 'integral',
-          km: Math.max(0, Number(options.routeKm) || 0),
-          revenue: route.totalAmount,
-          hours: 1,
-        };
-        nextEntries = [newEntry, ...nextEntries];
-      }
-      nextDeletedEntryIds = nextDeletedEntryIds.filter(id => id !== finalLinkedEntryId);
-    } else if (prevLinkedId) {
-      nextEntries = nextEntries.filter(e => e.id !== prevLinkedId);
-      nextDeletedEntryIds = Array.from(new Set([...nextDeletedEntryIds, prevLinkedId]));
-    }
-
-    const savedRoute: PackageRouteEntry = {
-      ...route,
-      linkedEntryId: finalLinkedEntryId,
-    };
-
-    const exists = currentRoutes.some(r => r.id === savedRoute.id);
+    const exists = currentRoutes.some(r => r.id === res.savedRoute.id);
     const updatedRoutes = exists
-      ? currentRoutes.map(r => (r.id === savedRoute.id ? savedRoute : r))
-      : [savedRoute, ...currentRoutes];
+      ? currentRoutes.map(r => (r.id === res.savedRoute.id ? res.savedRoute : r))
+      : [res.savedRoute, ...currentRoutes];
 
-    await persistAndEnqueueWorkManager({
+    void persistAndEnqueueWorkManager({
       ...dbState,
-      entries: nextEntries,
-      deletedEntryIds: nextDeletedEntryIds,
+      entries: res.nextEntries,
+      deletedEntryIds: res.nextDeletedEntryIds,
+      projectedRevenues: res.nextProjected,
+      deletedProjectedRevenueIds: res.nextDeletedProjectedIds,
       packageRoutes: updatedRoutes,
       deletedPackageRouteIds: (dbState.deletedPackageRouteIds || []).filter(
-        id => id !== savedRoute.id
+        id => id !== res.savedRoute.id
       ),
     });
   };
@@ -4101,72 +4274,44 @@ export default function App() {
       : [];
     let nextEntries = [...dbState.entries];
     let nextDeletedEntryIds = [...(dbState.deletedEntryIds || [])];
+    let nextProjected: ProjectedRevenueItem[] = [...(dbState.projectedRevenues || [])];
+    let nextDeletedProjectedIds = [...(dbState.deletedProjectedRevenueIds || [])];
     let nextDeletedPackageRouteIds = [...(dbState.deletedPackageRouteIds || [])];
 
     for (let idx = 0; idx < items.length; idx++) {
       const { route, options } = items[idx];
       const existingRoute = nextRoutes.find(r => r.id === route.id);
-      const prevLinkedId = existingRoute?.linkedEntryId ?? route.linkedEntryId;
-      let finalLinkedEntryId: number | undefined = prevLinkedId;
+      const res = syncPackageRouteEffects(
+        route,
+        existingRoute,
+        options,
+        idx,
+        nextEntries,
+        nextDeletedEntryIds,
+        nextProjected,
+        nextDeletedProjectedIds
+      );
 
-      if (options) {
-        if (options.syncToDashboard) {
-          const appLabel = `${route.routeName} (${route.deliveredPackages} pcts)`;
-          if (prevLinkedId && nextEntries.some(e => e.id === prevLinkedId)) {
-            finalLinkedEntryId = prevLinkedId;
-            nextEntries = nextEntries.map(e =>
-              e.id === prevLinkedId
-                ? {
-                    ...e,
-                    date: route.date,
-                    app: appLabel,
-                    revenue: route.totalAmount,
-                    km:
-                      options.routeKm !== undefined && options.routeKm > 0
-                        ? options.routeKm
-                        : e.km,
-                  }
-                : e
-            );
-          } else {
-            finalLinkedEntryId = Date.now() + idx;
-            const newEntry: RideEntry = {
-              id: finalLinkedEntryId,
-              date: route.date,
-              app: appLabel,
-              shift: 'integral',
-              km: Math.max(0, Number(options.routeKm) || 0),
-              revenue: route.totalAmount,
-              hours: 1,
-            };
-            nextEntries = [newEntry, ...nextEntries];
-          }
-          nextDeletedEntryIds = nextDeletedEntryIds.filter(id => id !== finalLinkedEntryId);
-        } else if (prevLinkedId) {
-          nextEntries = nextEntries.filter(e => e.id !== prevLinkedId);
-          nextDeletedEntryIds = Array.from(new Set([...nextDeletedEntryIds, prevLinkedId]));
-          finalLinkedEntryId = undefined;
-        } else {
-          finalLinkedEntryId = undefined;
-        }
-      }
+      nextEntries = res.nextEntries;
+      nextDeletedEntryIds = res.nextDeletedEntryIds;
+      nextProjected = res.nextProjected;
+      nextDeletedProjectedIds = res.nextDeletedProjectedIds;
 
-      const savedRoute: PackageRouteEntry = {
-        ...route,
-        linkedEntryId: finalLinkedEntryId,
-      };
-
-      const exists = nextRoutes.some(r => r.id === savedRoute.id);
+      const exists = nextRoutes.some(r => r.id === res.savedRoute.id);
       nextRoutes = exists
-        ? nextRoutes.map(r => (r.id === savedRoute.id ? savedRoute : r))
-        : [savedRoute, ...nextRoutes];
-      nextDeletedPackageRouteIds = nextDeletedPackageRouteIds.filter(id => id !== savedRoute.id);
+        ? nextRoutes.map(r => (r.id === res.savedRoute.id ? res.savedRoute : r))
+        : [res.savedRoute, ...nextRoutes];
+      nextDeletedPackageRouteIds = nextDeletedPackageRouteIds.filter(
+        id => id !== res.savedRoute.id
+      );
     }
 
-    await persistAndEnqueueWorkManager({
+    void persistAndEnqueueWorkManager({
       ...dbState,
       entries: nextEntries,
       deletedEntryIds: nextDeletedEntryIds,
+      projectedRevenues: nextProjected,
+      deletedProjectedRevenueIds: nextDeletedProjectedIds,
       packageRoutes: nextRoutes,
       deletedPackageRouteIds: nextDeletedPackageRouteIds,
     });
@@ -4186,14 +4331,25 @@ export default function App() {
       nextDeletedEntryIds = Array.from(new Set([...nextDeletedEntryIds, target.linkedEntryId]));
     }
 
+    let nextProjected = dbState.projectedRevenues || [];
+    let nextDeletedProjectedIds = dbState.deletedProjectedRevenueIds || [];
+    if (target?.linkedProjectedId) {
+      nextProjected = nextProjected.filter(p => p.id !== target.linkedProjectedId);
+      nextDeletedProjectedIds = Array.from(
+        new Set([...nextDeletedProjectedIds.map(String), String(target.linkedProjectedId)])
+      );
+    }
+
     const nextDeletedPackageIds = Array.from(
       new Set([...(dbState.deletedPackageRouteIds || []).map(String), String(routeId)])
     );
 
-    await persistAndEnqueueWorkManager({
+    void persistAndEnqueueWorkManager({
       ...dbState,
       entries: nextEntries,
       deletedEntryIds: nextDeletedEntryIds,
+      projectedRevenues: nextProjected,
+      deletedProjectedRevenueIds: nextDeletedProjectedIds,
       packageRoutes: updatedRoutes,
       deletedPackageRouteIds: nextDeletedPackageIds,
     });
@@ -4202,7 +4358,7 @@ export default function App() {
   const handleUpdatePackageCompanyPresets = async (nextPresets: string[]) => {
     const cleaned = Array.from(new Set(nextPresets.map(p => p.trim()).filter(Boolean)));
     if (cleaned.length === 0) return;
-    await persistAndEnqueueWorkManager({
+    void persistAndEnqueueWorkManager({
       ...dbState,
       packageCompanyPresets: cleaned,
     });
@@ -15175,6 +15331,7 @@ export default function App() {
           <PacotesScreen
             isDark={isDark}
             routes={dbState.packageRoutes || []}
+            projectedRevenues={dbState.projectedRevenues || []}
             companyPresets={dbState.packageCompanyPresets}
             onUpdateCompanyPresets={handleUpdatePackageCompanyPresets}
             currentOdometer={totals.baseTotalKm}
