@@ -603,7 +603,9 @@ function loadDatabaseForUser(user: UserProfile | null): LocalRoomDatabaseState {
         deletedPackageRouteIds: deletedPackageIds,
         lastSyncedAt: parsed.lastSyncedAt,
       };
-      return reconcileFlexPackageRoutesToProjected(loadedState).state;
+      return pruneExpiredExpenseSelectedDates(
+        reconcileFlexPackageRoutesToProjected(loadedState).state
+      ).state;
     }
   } catch {
     // Ignore parse errors and return clean state
@@ -792,46 +794,162 @@ export function getRemainingDaysInMonth(targetYM?: string, referenceToday?: stri
   return Math.max(1, daysInMonth);
 }
 
-export function getExpenseRateioDays(
+export interface ExpenseRateioDetails {
+  days: number;
+  source: 'calendar' | 'month' | 'fallback';
+}
+
+export function getExpenseRateioDetails(
   selectedDates?: string[],
   fallbackDays?: number,
   targetYM?: string,
   referenceToday?: string
-): number {
+): ExpenseRateioDetails {
   const today =
     referenceToday && /^\d{4}-\d{2}-\d{2}$/.test(referenceToday) ? referenceToday : todayStr();
   const currentYM = today.slice(0, 7);
   const ym = targetYM && /^\d{4}-\d{2}$/.test(targetYM) ? targetYM : currentYM;
   const remainingInMonth = getRemainingDaysInMonth(ym, today);
-  const safeFallback =
-    typeof fallbackDays === 'number' && Number.isFinite(fallbackDays) && fallbackDays > 0
-      ? Math.max(1, Math.trunc(fallbackDays))
-      : remainingInMonth;
+  const hasExplicitFallback =
+    typeof fallbackDays === 'number' && Number.isFinite(fallbackDays) && fallbackDays > 0;
+  const safeFallback = hasExplicitFallback
+    ? Math.max(1, Math.trunc(fallbackDays))
+    : remainingInMonth;
 
   if (!Array.isArray(selectedDates) || selectedDates.length === 0) {
-    return safeFallback;
+    return { days: safeFallback, source: hasExplicitFallback ? 'fallback' : 'month' };
   }
   const validDates = Array.from(
     new Set(selectedDates.filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)))
   ).sort();
   if (validDates.length === 0) {
-    return safeFallback;
+    return { days: safeFallback, source: hasExplicitFallback ? 'fallback' : 'month' };
   }
 
   const monthMatches = validDates.filter(d => d.startsWith(ym));
   if (monthMatches.length > 0) {
     if (ym === currentYM) {
       const remainingSelected = monthMatches.filter(d => d >= today);
-      return remainingSelected.length > 0 ? remainingSelected.length : remainingInMonth;
+      if (remainingSelected.length > 0) {
+        return { days: remainingSelected.length, source: 'calendar' };
+      }
+      return { days: remainingInMonth, source: 'month' };
     }
-    return monthMatches.length;
+    return { days: monthMatches.length, source: 'calendar' };
   }
 
   if (ym === currentYM) {
     const remainingValid = validDates.filter(d => d >= today);
-    return remainingValid.length > 0 ? remainingValid.length : safeFallback;
+    if (remainingValid.length > 0) {
+      return { days: remainingValid.length, source: 'calendar' };
+    }
+    return { days: safeFallback, source: hasExplicitFallback ? 'fallback' : 'month' };
   }
-  return safeFallback;
+  return { days: safeFallback, source: hasExplicitFallback ? 'fallback' : 'month' };
+}
+
+export function getExpenseRateioDays(
+  selectedDates?: string[],
+  fallbackDays?: number,
+  targetYM?: string,
+  referenceToday?: string
+): number {
+  return getExpenseRateioDetails(selectedDates, fallbackDays, targetYM, referenceToday).days;
+}
+
+export function pruneExpiredExpenseSelectedDates(
+  state: LocalRoomDatabaseState,
+  referenceToday?: string
+): { state: LocalRoomDatabaseState; changed: boolean } {
+  const today =
+    referenceToday && /^\d{4}-\d{2}-\d{2}$/.test(referenceToday) ? referenceToday : todayStr();
+
+  const filterFutureDates = (dates?: string[]): { next?: string[]; modified: boolean } => {
+    if (!Array.isArray(dates) || dates.length === 0) {
+      return { next: dates, modified: false };
+    }
+    const kept = Array.from(
+      new Set(dates.filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= today))
+    ).sort();
+    const modified =
+      kept.length !== dates.length || kept.some((val, idx) => val !== dates[idx]);
+    return { next: modified ? kept : dates, modified };
+  };
+
+  let anyChanged = false;
+
+  const pruneItemList = <
+    T extends {
+      selectedDates?: string[];
+      monthlyOverrides?: Record<string, { selectedDates?: string[] }>;
+    }
+  >(
+    list?: T[]
+  ): T[] | undefined => {
+    if (!Array.isArray(list)) return list;
+    let listChanged = false;
+    const mapped = list.map(item => {
+      if (!item) return item;
+      let itemChanged = false;
+      const topRes = filterFutureDates(item.selectedDates);
+      if (topRes.modified) {
+        itemChanged = true;
+      }
+
+      let nextOverrides = item.monthlyOverrides;
+      if (item.monthlyOverrides && typeof item.monthlyOverrides === 'object') {
+        let overridesChanged = false;
+        const clonedOverrides: Record<string, { selectedDates?: string[] }> = {
+          ...item.monthlyOverrides,
+        };
+        for (const ymKey of Object.keys(clonedOverrides)) {
+          const ov = clonedOverrides[ymKey];
+          if (!ov || !Array.isArray(ov.selectedDates)) continue;
+          const ovRes = filterFutureDates(ov.selectedDates);
+          if (ovRes.modified) {
+            clonedOverrides[ymKey] = {
+              ...ov,
+              selectedDates: ovRes.next,
+            };
+            overridesChanged = true;
+          }
+        }
+        if (overridesChanged) {
+          nextOverrides = clonedOverrides;
+          itemChanged = true;
+        }
+      }
+
+      if (!itemChanged) return item;
+      listChanged = true;
+      return {
+        ...item,
+        ...(topRes.modified ? { selectedDates: topRes.next } : {}),
+        ...(nextOverrides !== item.monthlyOverrides ? { monthlyOverrides: nextOverrides } : {}),
+      };
+    });
+    if (listChanged) {
+      anyChanged = true;
+      return mapped;
+    }
+    return list;
+  };
+
+  const nextBikeExpenses = pruneItemList(state.bikeExpenses);
+  const nextHouseholdExpenses = pruneItemList(state.householdExpenses);
+
+  if (!anyChanged) {
+    return { state, changed: false };
+  }
+
+  return {
+    state: {
+      ...state,
+      ...(nextBikeExpenses ? { bikeExpenses: nextBikeExpenses } : {}),
+      ...(nextHouseholdExpenses ? { householdExpenses: nextHouseholdExpenses } : {}),
+    },
+    changed: true,
+  };
 }
 
 function deriveSeedCalendarDatesForExpense(item: {
@@ -840,9 +958,10 @@ function deriveSeedCalendarDatesForExpense(item: {
   nextDueDate?: string;
   dueDay?: number;
 }): string[] {
+  const today = todayStr();
   if (Array.isArray(item.selectedDates) && item.selectedDates.length > 0) {
     return Array.from(
-      new Set(item.selectedDates.filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)))
+      new Set(item.selectedDates.filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= today))
     ).sort();
   }
   return [];
@@ -1436,6 +1555,7 @@ export default function App() {
   const [deletingProjectedId, setDeletingProjectedId] = useState<string | null>(null);
   const [bikeCategoryFilter, setBikeCategoryFilter] = useState<string>('all');
   const [bikeStatusFilter, setBikeStatusFilter] = useState<'all' | 'pending' | 'paid' | 'overdue'>('all');
+  const [showBikeFilterModal, setShowBikeFilterModal] = useState<boolean>(false);
   const [showBikeModal, setShowBikeModal] = useState<boolean>(false);
   const [editingBikeItem, setEditingBikeItem] = useState<BikeExpenseItem | null>(null);
   const [bikeModalTargetMonth, setBikeModalTargetMonth] = useState<string>(() => todayStr().slice(0, 7));
@@ -1453,6 +1573,7 @@ export default function App() {
   });
   const [householdCategoryFilter, setHouseholdCategoryFilter] = useState<string>('all');
   const [householdStatusFilter, setHouseholdStatusFilter] = useState<'all' | 'pending' | 'paid' | 'overdue'>('all');
+  const [showHouseholdFilterModal, setShowHouseholdFilterModal] = useState<boolean>(false);
   const [showHouseholdModal, setShowHouseholdModal] = useState<boolean>(false);
   const [householdModalMode, setHouseholdModalMode] = useState<'cotidiana' | 'mensal'>('cotidiana');
   const [everydayHouseName, setEverydayHouseName] = useState<string>('');
@@ -1594,6 +1715,29 @@ export default function App() {
   const [pendingSyncCount, setPendingSyncCount] = useState<number>(0);
   const [syncFeedbackBanner, setSyncFeedbackBanner] = useState<string | null>(null);
 
+  // Reactive day tracker so remaining days & expense rateios update automatically when midnight passes or app resumes
+  const [currentDayStr, setCurrentDayStr] = useState<string>(() => todayStr());
+
+  useEffect(() => {
+    const syncCurrentDay = () => {
+      const nextDay = todayStr();
+      setCurrentDayStr(prev => (prev === nextDay ? prev : nextDay));
+    };
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        syncCurrentDay();
+      }
+    };
+    const intervalId = window.setInterval(syncCurrentDay, 30000);
+    window.addEventListener('focus', syncCurrentDay);
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    return () => {
+      window.clearInterval(intervalId);
+      window.removeEventListener('focus', syncCurrentDay);
+      document.removeEventListener('visibilitychange', onVisibilityChange);
+    };
+  }, []);
+
   // Local Room DB State (isolated per user account, starting 100% clean with zero demo data)
   const [dbState, setDbState] = useState<LocalRoomDatabaseState>(() =>
     loadDatabaseForUser(getActiveSessionUser())
@@ -1636,6 +1780,14 @@ export default function App() {
       void persistAndEnqueueWorkManager(res.state);
     }
   }, [dbState.packageRoutes, dbState.projectedRevenues, dbState.deletedProjectedRevenueIds, persistAndEnqueueWorkManager]);
+
+  // Deseleciona automaticamente dias passados dos calendários das despesas da moto e da casa conforme o tempo passa
+  useEffect(() => {
+    const res = pruneExpiredExpenseSelectedDates(dbState, currentDayStr);
+    if (res.changed) {
+      void persistAndEnqueueWorkManager(res.state);
+    }
+  }, [currentDayStr, dbState.bikeExpenses, dbState.householdExpenses, persistAndEnqueueWorkManager]);
 
   const [syncActionType, setSyncActionType] = useState<'upload' | 'download' | null>(null);
   const [showBackupCodePanel, setShowBackupCodePanel] = useState<boolean>(false);
@@ -3258,7 +3410,7 @@ export default function App() {
   ) => {
     const today = todayStr();
     const sortedDates = Array.from(
-      new Set((selectedDates || []).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d)))
+      new Set((selectedDates || []).filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= today))
     ).sort();
     const parsedDueDay = Number(explicitDueDay);
     const dueDay = Math.max(
@@ -6444,9 +6596,9 @@ export default function App() {
     let docsPctOfGross = dailyGross > 0 ? Math.round((dailyDocsReserve / dailyGross) * 100) : 0;
 
     // Mês de referência e dias restantes no mês (incluindo hoje) para o cálculo do rateio diário
-    const currentYM = todayStr().slice(0, 7);
+    const currentYM = currentDayStr.slice(0, 7);
     const targetFinanceYM = /^\d{4}-\d{2}$/.test(targetMonthYM) ? targetMonthYM : currentYM;
-    const remainingDaysInMonth = getRemainingDaysInMonth(targetFinanceYM);
+    const remainingDaysInMonth = getRemainingDaysInMonth(targetFinanceYM, currentDayStr);
 
     // Despesas Cadastradas da Moto & Peças (Filtra despesas exclusivas do mês + aplica valores independentes por mês)
     const allBikeExpenses: BikeExpenseItem[] =
@@ -6480,12 +6632,14 @@ export default function App() {
       // SE O USUÁRIO EDITOU OU PERSONALIZOU ESTE CARD, RESPEITA EXATAMENTE O VALOR SALVO POR ELE!
       if (isUserCustom) {
         const intDays = Math.max(1, Number(item.intervalDays) || 30);
-        const hasCalDates = Array.isArray(item.selectedDates) && item.selectedDates.length > 0;
-        const rateioDays = getExpenseRateioDays(
+        const rateioDetails = getExpenseRateioDetails(
           item.selectedDates,
           remainingDaysInMonth,
-          targetFinanceYM
+          targetFinanceYM,
+          currentDayStr
         );
+        const hasCalDates = rateioDetails.source === 'calendar';
+        const rateioDays = rateioDetails.days;
         if (!hasCalDates && item.recurrenceType === 'interval_days' && Number(item.totalCost) > 0) {
           totalCost = Number(item.totalCost);
           monthlyCost = Math.round(((totalCost / intDays) * 30) * 100) / 100;
@@ -6604,11 +6758,13 @@ export default function App() {
         : isExplicitlyUnpaid
         ? monthlyCost
         : Math.max(0, monthlyCost - paidInMonth);
-      const bikeRateioDays = getExpenseRateioDays(
+      const bikeRateioDetails = getExpenseRateioDetails(
         item.selectedDates,
         remainingDaysInMonth,
-        targetFinanceYM
+        targetFinanceYM,
+        currentDayStr
       );
+      const bikeRateioDays = bikeRateioDetails.days;
       const remainingDaily =
         remainingMonthly <= 0
           ? 0
@@ -6617,6 +6773,16 @@ export default function App() {
             ? dailyRateio * (remainingMonthly / monthlyCost)
             : 0
           : remainingMonthly / bikeRateioDays;
+
+      if (isUserCustom && !isPaidInMonth && paidInMonth > 0) {
+        const intDays = Math.max(1, Number(item.intervalDays) || 30);
+        calculationNote =
+          bikeRateioDetails.source === 'calendar'
+            ? `Rateio em ${bikeRateioDays} ${bikeRateioDays === 1 ? 'dia restante' : 'dias restantes'} no calendário: ${fmtCurrencyExact(remainingDaily)}/dia`
+            : item.recurrenceType === 'interval_days'
+            ? `${fmtCurrencyExact(remainingMonthly)} restante a cada ${intDays} ${intDays === 1 ? 'dia' : 'dias'} → ${fmtCurrencyExact(remainingDaily)}/dia (${bikeRateioDays}d restantes)`
+            : `Rateio em ${bikeRateioDays} ${bikeRateioDays === 1 ? 'dia restante' : 'dias restantes'} no mês: ${fmtCurrencyExact(remainingDaily)}/dia`;
+      }
 
       return {
         ...item,
@@ -6628,6 +6794,8 @@ export default function App() {
         isPaidInMonth,
         remainingMonthly,
         remainingDaily,
+        rateioDays: bikeRateioDays,
+        rateioSource: bikeRateioDetails.source,
         calculationNote,
         isProportional,
       };
@@ -6810,7 +6978,13 @@ export default function App() {
         : isExplicitlyUnpaid
         ? budget
         : Math.max(0, budget - paidInMonth);
-      const rateioDays = getExpenseRateioDays(h.selectedDates, remainingDaysInMonth, targetFinanceYM);
+      const rateioDetails = getExpenseRateioDetails(
+        h.selectedDates,
+        remainingDaysInMonth,
+        targetFinanceYM,
+        currentDayStr
+      );
+      const rateioDays = rateioDetails.days;
       const remainingDaily = remainingMonthly > 0 ? remainingMonthly / rateioDays : 0;
       return {
         ...h,
@@ -6820,6 +6994,7 @@ export default function App() {
         remainingMonthly,
         remainingDaily,
         rateioDays,
+        rateioSource: rateioDetails.source,
       };
     });
 
@@ -7069,7 +7244,7 @@ export default function App() {
       totalRealLoggedProfit,
       targetFinanceYM,
     };
-  }, [dbState, finPlan, progressAnalytics, totals]);
+  }, [dbState, finPlan, progressAnalytics, totals, currentDayStr]);
 
   const financialIntelligence = useMemo(
     () => computeFinancialIntelligence(selectedFinanceMonth),
@@ -7467,12 +7642,17 @@ export default function App() {
       : 'border-blue-500/50 text-blue-400';
     const countColor = isOrange ? 'text-[#FF6A1A]' : 'text-blue-400';
 
+    const displayDates =
+      target === 'projected'
+        ? dates
+        : dates.filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= currentDayStr);
+
     return (
       <div>
         <div className="flex items-center justify-between gap-2 mb-1.5">
           <label className={`text-xs font-bold ${mutedText}`}>{label}</label>
           <span className={`text-[11px] font-black ${countColor}`}>
-            {dates.length} dia{dates.length === 1 ? '' : 's'} selecionado{dates.length === 1 ? '' : 's'}
+            {displayDates.length} dia{displayDates.length === 1 ? '' : 's'} restante{displayDates.length === 1 ? '' : 's'}
           </span>
         </div>
 
@@ -7480,38 +7660,38 @@ export default function App() {
           type="button"
           onClick={() => {
             const fallbackMonth = (
-              dates[0] ||
+              displayDates[0] ||
               (defaultCalendarMonth && /^\d{4}-\d{2}$/.test(defaultCalendarMonth)
                 ? defaultCalendarMonth
-                : todayStr().slice(0, 7))
+                : currentDayStr.slice(0, 7))
             ).slice(0, 7);
             setCalendarPickerMonth(fallbackMonth);
             setCalendarPickerTarget(target);
           }}
           className={`w-full p-3.5 rounded-2xl bg-transparent border ${
-            dates.length > 0 ? activeBorder : dividerBorder
+            displayDates.length > 0 ? activeBorder : dividerBorder
           } ${hoverBorder} transition-colors text-left cursor-pointer flex items-center justify-between gap-3`}
         >
           <div className="flex items-center gap-3 min-w-0">
             <div
               className={`w-10 h-10 rounded-xl bg-transparent border ${
-                dates.length > 0 ? iconBoxActive : `${dividerBorder} ${mutedText}`
+                displayDates.length > 0 ? iconBoxActive : `${dividerBorder} ${mutedText}`
               } flex items-center justify-center shrink-0`}
             >
               <Calendar className="w-5 h-5" />
             </div>
             <div className="min-w-0">
               <div className={`text-xs sm:text-sm font-black ${primaryText}`}>
-                {dates.length > 0
-                  ? `${dates.length} dia${dates.length === 1 ? '' : 's'} marcado${dates.length === 1 ? '' : 's'} no calendário`
+                {displayDates.length > 0
+                  ? `${displayDates.length} dia${displayDates.length === 1 ? '' : 's'} marcado${displayDates.length === 1 ? '' : 's'} no calendário`
                   : 'Abrir Calendário e Selecionar Dias'}
               </div>
               <div className={`text-[11px] mt-0.5 truncate ${mutedText}`}>
-                {dates.length > 0
-                  ? `${dates
+                {displayDates.length > 0
+                  ? `${displayDates
                       .slice(0, 5)
                       .map(d => d.slice(8, 10) + '/' + d.slice(5, 7))
-                      .join(', ')}${dates.length > 5 ? ` +${dates.length - 5} dias` : ''}`
+                      .join(', ')}${displayDates.length > 5 ? ` +${displayDates.length - 5} dias` : ''}`
                   : emptyHint}
               </div>
             </div>
@@ -7581,7 +7761,14 @@ export default function App() {
     const previewMonthName = PT_BR_MONTH_NAMES[dueM - 1] || String(dueM);
 
     const modalTargetYM = dueMonth && /^\d{4}-\d{2}$/.test(dueMonth) ? dueMonth : selectedFinanceMonth;
-    const modalMonthRemainingDays = getRemainingDaysInMonth(modalTargetYM);
+    const modalMonthRemainingDays = getRemainingDaysInMonth(modalTargetYM, currentDayStr);
+    const activeModalDates = dates.filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= currentDayStr);
+    const modalRateioInfo = getExpenseRateioDetails(
+      activeModalDates,
+      modalMonthRemainingDays,
+      modalTargetYM,
+      currentDayStr
+    );
 
     const amountFieldBlock = (
       <div>
@@ -7621,22 +7808,15 @@ export default function App() {
           </button>
         </div>
         <span className={`text-[10px] mt-0.5 block ${mutedText}`}>
-          {dates.length > 0 ? (() => {
-            const modalRateioDays = getExpenseRateioDays(
-              dates,
-              modalMonthRemainingDays,
-              modalTargetYM
-            );
-            return (
-              <>
-                Rateio: ~{fmtCurrencyExact((Number(amount) || 0) / modalRateioDays)}/dia ({modalRateioDays}{' '}
-                {modalRateioDays === 1 ? 'dia restante' : 'dias restantes'} no calendário)
-              </>
-            );
-          })() : (
+          {modalRateioInfo.source === 'calendar' ? (
             <>
-              Rateio: ~{fmtCurrencyExact((Number(amount) || 0) / Math.max(1, modalMonthRemainingDays))}/dia ({modalMonthRemainingDays}{' '}
-              {modalMonthRemainingDays === 1 ? 'dia restante' : 'dias restantes'} no mês)
+              Rateio: ~{fmtCurrencyExact((Number(amount) || 0) / modalRateioInfo.days)}/dia (
+              {modalRateioInfo.days === 1 ? 'falta 1 dia' : `faltam ${modalRateioInfo.days} dias`} no calendário)
+            </>
+          ) : (
+            <>
+              Rateio: ~{fmtCurrencyExact((Number(amount) || 0) / modalRateioInfo.days)}/dia (
+              {modalRateioInfo.days === 1 ? 'falta 1 dia' : `faltam ${modalRateioInfo.days} dias`} no mês)
             </>
           )}
         </span>
@@ -13394,69 +13574,107 @@ export default function App() {
                       </div>
                     </div>
 
-                    {/* Filtros de Status (Todas, A Pagar, Quitadas, Vencidas) */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/30">
-                      <div className="flex items-center gap-1 overflow-x-auto no-scrollbar max-w-full pb-0.5">
-                        <span className={`text-[10px] font-bold uppercase mr-1 ${mutedText}`}>Status:</span>
-                        {[
-                          { id: 'all', label: 'Todas' },
-                          { id: 'pending', label: `⏳ A Pagar (${financialIntelligence.bikePendingCount})` },
-                          { id: 'paid', label: `✅ Quitadas (${financialIntelligence.bikePaidCount})` },
-                          { id: 'overdue', label: '🚨 Vencidas' },
-                        ].map(st => (
-                          <button
-                            key={st.id}
-                            type="button"
-                            onClick={() => setBikeStatusFilter(st.id as any)}
-                            className={`px-2.5 py-1 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer transition-colors ${
-                              bikeStatusFilter === st.id
-                                ? st.id === 'paid'
-                                  ? 'bg-emerald-600 text-white font-black'
-                                  : st.id === 'overdue'
-                                  ? 'bg-rose-600 text-white font-black'
-                                  : 'bg-[#FF6A1A] text-black font-black'
-                                : `${surfaceSubtle} ${mutedText} hover:text-current`
-                            }`}
-                          >
-                            {st.label}
-                          </button>
-                        ))}
-                      </div>
+                    {/* Barra Compacta de Filtros (Abre Modal Otimizado de Status & Categoria) */}
+                    {(() => {
+                      const activeFilterCount =
+                        (bikeStatusFilter !== 'all' ? 1 : 0) +
+                        (bikeCategoryFilter !== 'all' ? 1 : 0);
 
-                      {/* Filtros Rápidos de Categoria */}
-                      <div className="flex items-center gap-1 overflow-x-auto no-scrollbar max-w-full pb-0.5">
-                        <span className={`text-[10px] font-bold uppercase mr-1 ${mutedText}`}>Categoria:</span>
-                        {[
-                          { id: 'all', label: 'Todas' },
-                          { id: 'combustivel', label: '⛽ Combustível' },
-                          { id: 'manutencao', label: '🔧 Peças' },
-                          { id: 'alimentacao', label: '🍱 Alimentação' },
-                          { id: 'emergencia', label: '🆘 Emergência' },
-                          { id: 'imprevisto_mecanico', label: '⚠️ Imprevisto' },
-                          { id: 'documentacao', label: '📄 Docs/IPVA' },
-                          { id: 'seguro', label: '🛡️ Seguro' },
-                          { id: 'equipamento', label: '🪖 Equipamentos' },
-                          { id: 'outros', label: 'Outros' },
-                          ...(dbState.customCategories || []).map(cat => ({
-                            id: cat.id,
-                            label: `${cat.icon || '📁'} ${cat.name}`,
-                          })),
-                        ].map(cat => (
-                          <button
-                            key={cat.id}
-                            type="button"
-                            onClick={() => setBikeCategoryFilter(cat.id)}
-                            className={`px-2.5 py-1 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer transition-colors ${
-                              bikeCategoryFilter === cat.id
-                                ? 'bg-[#FF6A1A] text-black font-black'
-                                : `${surfaceSubtle} ${mutedText} hover:text-current`
-                            }`}
-                          >
-                            {cat.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
+                      const statusMetaMap: Record<string, { label: string; chipClass: string }> = {
+                        pending: {
+                          label: `⏳ A Pagar (${financialIntelligence.bikePendingCount})`,
+                          chipClass: 'border-[#FF6A1A]/50 text-[#FF6A1A] bg-[#FF6A1A]/10',
+                        },
+                        paid: {
+                          label: `✅ Quitadas (${financialIntelligence.bikePaidCount})`,
+                          chipClass: 'border-emerald-500/50 text-emerald-500 dark:text-emerald-400 bg-emerald-500/10',
+                        },
+                        overdue: {
+                          label: '🚨 Vencidas',
+                          chipClass: 'border-rose-500/50 text-rose-500 dark:text-rose-400 bg-rose-500/10',
+                        },
+                      };
+
+                      const bikeCategoryLabelMap: Record<string, string> = {
+                        combustivel: '⛽ Combustível',
+                        manutencao: '🔧 Peças',
+                        alimentacao: '🍱 Alimentação',
+                        emergencia: '🆘 Emergência',
+                        imprevisto_mecanico: '⚠️ Imprevisto',
+                        documentacao: '📄 Docs/IPVA',
+                        seguro: '🛡️ Seguro',
+                        equipamento: '🪖 Equipamentos',
+                        outros: '📦 Outros',
+                      };
+                      (dbState.customCategories || []).forEach(cat => {
+                        bikeCategoryLabelMap[cat.id] = `${cat.icon || '📁'} ${cat.name}`;
+                      });
+
+                      return (
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-800/30">
+                          <div className="flex items-center gap-2 flex-wrap min-w-0">
+                            <button
+                              type="button"
+                              onClick={() => setShowBikeFilterModal(true)}
+                              className={`px-3 py-1.5 rounded-xl text-xs font-black border cursor-pointer transition-colors flex items-center gap-1.5 shrink-0 ${
+                                activeFilterCount > 0
+                                  ? 'border-[#FF6A1A] text-[#FF6A1A] bg-[#FF6A1A]/10 hover:bg-[#FF6A1A]/20'
+                                  : `${surfaceSubtle} ${primaryText} hover:border-[#FF6A1A]`
+                              }`}
+                            >
+                              <SlidersHorizontal className="w-3.5 h-3.5" />
+                              <span>Filtros</span>
+                              {activeFilterCount > 0 && (
+                                <span className="px-1.5 py-0.2 rounded-md text-[10px] font-black bg-[#FF6A1A] text-black tabular-nums">
+                                  {activeFilterCount}
+                                </span>
+                              )}
+                            </button>
+
+                            {activeFilterCount === 0 ? (
+                              <span className={`text-[11px] font-semibold ${mutedText} truncate`}>
+                                Todos os status · Todas as categorias
+                              </span>
+                            ) : (
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                {bikeStatusFilter !== 'all' && statusMetaMap[bikeStatusFilter] && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setBikeStatusFilter('all')}
+                                    className={`px-2 py-1 rounded-lg text-[11px] font-black border cursor-pointer flex items-center gap-1 transition-opacity hover:opacity-80 ${statusMetaMap[bikeStatusFilter].chipClass}`}
+                                    title="Remover filtro de status"
+                                  >
+                                    <span>{statusMetaMap[bikeStatusFilter].label}</span>
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                )}
+                                {bikeCategoryFilter !== 'all' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setBikeCategoryFilter('all')}
+                                    className="px-2 py-1 rounded-lg text-[11px] font-black border border-[#FF6A1A]/50 text-[#FF6A1A] bg-[#FF6A1A]/10 cursor-pointer flex items-center gap-1 transition-opacity hover:opacity-80"
+                                    title="Remover filtro de categoria"
+                                  >
+                                    <span>{bikeCategoryLabelMap[bikeCategoryFilter] || bikeCategoryFilter}</span>
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setBikeStatusFilter('all');
+                                    setBikeCategoryFilter('all');
+                                  }}
+                                  className={`text-[11px] font-bold ${mutedText} hover:text-rose-400 underline cursor-pointer ml-0.5`}
+                                >
+                                  Limpar
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   {/* Grid das Contas da Moto Cadastradas */}
@@ -13466,7 +13684,7 @@ export default function App() {
                       if (bikeCategoryFilter !== 'all' && item.category !== bikeCategoryFilter) return false;
                       if (bikeStatusFilter !== 'all') {
                         const { totalPaid } = getBikeExpenseMonthPayments(item, selectedFinanceMonth);
-                        const dueInfo = getExpenseDueInfo(item, totalPaid, selectedFinanceMonth);
+                        const dueInfo = getExpenseDueInfo(item, totalPaid, selectedFinanceMonth, currentDayStr);
                         if (bikeStatusFilter === 'paid') return dueInfo.status === 'paid';
                         if (bikeStatusFilter === 'pending') return dueInfo.status !== 'paid';
                         if (bikeStatusFilter === 'overdue') return dueInfo.status === 'overdue';
@@ -13481,13 +13699,27 @@ export default function App() {
                           <p className={`text-xs ${mutedText}`}>
                             Nenhuma despesa encontrada para os filtros selecionados.
                           </p>
-                          <button
-                            type="button"
-                            onClick={openNewBikeExpenseModal}
-                            className="px-4 py-2 rounded-xl text-xs font-black bg-[#FF6A1A] text-black cursor-pointer"
-                          >
-                            + Cadastrar Despesa da Moto
-                          </button>
+                          <div className="flex items-center justify-center gap-2 flex-wrap">
+                            {(bikeStatusFilter !== 'all' || bikeCategoryFilter !== 'all') && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setBikeStatusFilter('all');
+                                  setBikeCategoryFilter('all');
+                                }}
+                                className={`px-3.5 py-2 rounded-xl text-xs font-bold border ${dividerBorder} ${primaryText} cursor-pointer hover:border-[#FF6A1A]`}
+                              >
+                                Limpar Filtros
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={openNewBikeExpenseModal}
+                              className="px-4 py-2 rounded-xl text-xs font-black bg-[#FF6A1A] text-black cursor-pointer"
+                            >
+                              + Cadastrar Despesa da Moto
+                            </button>
+                          </div>
                         </div>
                       );
                     }
@@ -13495,15 +13727,28 @@ export default function App() {
                     return (
                       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
                         {filteredList.map(item => {
+                          const activeFinanceYM = selectedFinanceMonth || currentDayStr.slice(0, 7);
+                          const isPastFinanceMonth = activeFinanceYM < currentDayStr.slice(0, 7);
                           const { totalPaid } = getBikeExpenseMonthPayments(item, selectedFinanceMonth);
-                          const dueInfo = getExpenseDueInfo(item, totalPaid, selectedFinanceMonth);
+                          const dueInfo = getExpenseDueInfo(item, totalPaid, selectedFinanceMonth, currentDayStr);
                           const isPaid = dueInfo.status === 'paid';
-                          const dailyShare = (item as any).dailyRateio ?? (Number(item.monthlyAmount || 0) / financialIntelligence.workDaysPerMonth);
                           const monthlyCost = (item as any).monthlyCost ?? Number(item.monthlyAmount || 0);
                           const totalCost = (item as any).totalCost ?? (item.totalCost || monthlyCost);
                           const expectedVal = item.recurrenceType === 'interval_days' && totalCost > 0 ? totalCost : monthlyCost;
-                          const isExplicitlyUnpaid = Boolean(item.unpaidMonths && item.unpaidMonths.includes(selectedFinanceMonth || todayStr().slice(0, 7)));
+                          const isExplicitlyUnpaid = Boolean(item.unpaidMonths && item.unpaidMonths.includes(activeFinanceYM));
                           const remainingVal = isExplicitlyUnpaid ? expectedVal : Math.max(0, expectedVal - totalPaid);
+                          const fallbackBikeRateio = getExpenseRateioDetails(
+                            item.selectedDates,
+                            financialIntelligence.remainingDaysInMonth,
+                            activeFinanceYM,
+                            currentDayStr
+                          );
+                          const bikeRateioDays: number = (item as any).rateioDays ?? fallbackBikeRateio.days;
+                          const bikeRateioSource: 'calendar' | 'month' | 'fallback' =
+                            (item as any).rateioSource ?? fallbackBikeRateio.source;
+                          const dailyShare = isPaid
+                            ? ((item as any).dailyRateio ?? 0)
+                            : ((item as any).remainingDaily ?? (remainingVal / Math.max(1, bikeRateioDays)));
                           const isInterval = item.recurrenceType === 'interval_days' && (item.intervalDays || 0) > 0;
 
                           const categoryColors: Record<string, { label: string; badge: string }> = {
@@ -13615,6 +13860,17 @@ export default function App() {
                                     <span className={`text-xs font-extrabold tabular-nums ${isPaid ? 'text-emerald-400 font-black' : 'text-amber-400'}`}>
                                       {isPaid ? fmtCurrencyExact(totalPaid) : `${fmtCurrencyExact(dailyShare)}/dia`}
                                     </span>
+                                    {!isPaid && (
+                                      <span className="text-[10px] font-bold text-amber-400/90 block mt-0.5 tabular-nums">
+                                        {isPastFinanceMonth
+                                          ? `${bikeRateioDays} ${bikeRateioDays === 1 ? 'dia' : 'dias'} no mês`
+                                          : (item as any).isProportional
+                                          ? `${bikeRateioDays === 1 ? 'Falta 1 dia' : `Faltam ${bikeRateioDays} dias`} no mês`
+                                          : `${bikeRateioDays === 1 ? 'Falta 1 dia' : `Faltam ${bikeRateioDays} dias`}${
+                                              bikeRateioSource === 'calendar' ? ' · calendário' : ' no mês'
+                                            }`}
+                                      </span>
+                                    )}
                                   </div>
                                 </div>
 
@@ -14012,66 +14268,104 @@ export default function App() {
                       </div>
                     </div>
 
-                    {/* Filtros de Status (Todas, A Pagar, Quitadas, Vencidas) */}
-                    <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800/30">
-                      <div className="flex items-center gap-1 overflow-x-auto no-scrollbar max-w-full pb-0.5">
-                        <span className={`text-[10px] font-bold uppercase mr-1 ${mutedText}`}>Status:</span>
-                        {[
-                          { id: 'all', label: 'Todas' },
-                          { id: 'pending', label: `⏳ A Pagar (${financialIntelligence.householdPendingCount})` },
-                          { id: 'paid', label: `✅ Quitadas (${financialIntelligence.householdPaidCount})` },
-                          { id: 'overdue', label: '🚨 Vencidas' },
-                        ].map(st => (
-                          <button
-                            key={st.id}
-                            type="button"
-                            onClick={() => setHouseholdStatusFilter(st.id as any)}
-                            className={`px-2.5 py-1 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer transition-colors ${
-                              householdStatusFilter === st.id
-                                ? st.id === 'paid'
-                                  ? 'bg-emerald-600 text-white font-black'
-                                  : st.id === 'overdue'
-                                  ? 'bg-rose-600 text-white font-black'
-                                  : 'bg-blue-600 text-white font-black'
-                                : `${surfaceSubtle} ${mutedText} hover:text-current`
-                            }`}
-                          >
-                            {st.label}
-                          </button>
-                        ))}
-                      </div>
+                    {/* Barra Compacta de Filtros (Abre Modal Otimizado de Status & Categoria) */}
+                    {(() => {
+                      const activeFilterCount =
+                        (householdStatusFilter !== 'all' ? 1 : 0) +
+                        (householdCategoryFilter !== 'all' ? 1 : 0);
 
-                      {/* Filtros Rápidos de Categoria */}
-                      <div className="flex items-center gap-1 overflow-x-auto no-scrollbar max-w-full pb-0.5">
-                        <span className={`text-[10px] font-bold uppercase mr-1 ${mutedText}`}>Categoria:</span>
-                        {[
-                          { id: 'all', label: 'Todas' },
-                          { id: 'moradia', label: '🏠 Moradia' },
-                          { id: 'utilidades', label: '⚡ Utilidades' },
-                          { id: 'alimentacao', label: '🛒 Alimentação' },
-                          { id: 'conectividade', label: '📶 Internet/Cel' },
-                          { id: 'saude', label: '💊 Saúde' },
-                          { id: 'outros', label: 'Outros' },
-                          ...(dbState.customCategories || []).map(cat => ({
-                            id: cat.id,
-                            label: `${cat.icon || '📁'} ${cat.name}`,
-                          })),
-                        ].map(cat => (
-                          <button
-                            key={cat.id}
-                            type="button"
-                            onClick={() => setHouseholdCategoryFilter(cat.id)}
-                            className={`px-2.5 py-1 rounded-lg text-xs font-bold whitespace-nowrap cursor-pointer transition-colors ${
-                              householdCategoryFilter === cat.id
-                                ? 'bg-slate-200 text-black font-black'
-                                : `${surfaceSubtle} ${mutedText} hover:text-current`
-                            }`}
-                          >
-                            {cat.label}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
+                      const statusMetaMap: Record<string, { label: string; chipClass: string }> = {
+                        pending: {
+                          label: `⏳ A Pagar (${financialIntelligence.householdPendingCount})`,
+                          chipClass: 'border-blue-500/50 text-blue-500 dark:text-blue-400 bg-blue-500/10',
+                        },
+                        paid: {
+                          label: `✅ Quitadas (${financialIntelligence.householdPaidCount})`,
+                          chipClass: 'border-emerald-500/50 text-emerald-500 dark:text-emerald-400 bg-emerald-500/10',
+                        },
+                        overdue: {
+                          label: '🚨 Vencidas',
+                          chipClass: 'border-rose-500/50 text-rose-500 dark:text-rose-400 bg-rose-500/10',
+                        },
+                      };
+
+                      const houseCategoryLabelMap: Record<string, string> = {
+                        moradia: '🏠 Moradia',
+                        utilidades: '⚡ Utilidades',
+                        alimentacao: '🛒 Alimentação',
+                        conectividade: '📶 Internet/Cel',
+                        saude: '💊 Saúde',
+                        outros: '📦 Outros',
+                      };
+                      (dbState.customCategories || []).forEach(cat => {
+                        houseCategoryLabelMap[cat.id] = `${cat.icon || '📁'} ${cat.name}`;
+                      });
+
+                      return (
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-2.5 border-t border-slate-800/30">
+                          <div className="flex items-center gap-2 flex-wrap min-w-0">
+                            <button
+                              type="button"
+                              onClick={() => setShowHouseholdFilterModal(true)}
+                              className={`px-3 py-1.5 rounded-xl text-xs font-black border cursor-pointer transition-colors flex items-center gap-1.5 shrink-0 ${
+                                activeFilterCount > 0
+                                  ? 'border-blue-500 text-blue-500 dark:text-blue-400 bg-blue-500/10 hover:bg-blue-500/20'
+                                  : `${surfaceSubtle} ${primaryText} hover:border-blue-500`
+                              }`}
+                            >
+                              <SlidersHorizontal className="w-3.5 h-3.5" />
+                              <span>Filtros</span>
+                              {activeFilterCount > 0 && (
+                                <span className="px-1.5 py-0.2 rounded-md text-[10px] font-black bg-blue-600 text-white tabular-nums">
+                                  {activeFilterCount}
+                                </span>
+                              )}
+                            </button>
+
+                            {activeFilterCount === 0 ? (
+                              <span className={`text-[11px] font-semibold ${mutedText} truncate`}>
+                                Todos os status · Todas as categorias
+                              </span>
+                            ) : (
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                {householdStatusFilter !== 'all' && statusMetaMap[householdStatusFilter] && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setHouseholdStatusFilter('all')}
+                                    className={`px-2 py-1 rounded-lg text-[11px] font-black border cursor-pointer flex items-center gap-1 transition-opacity hover:opacity-80 ${statusMetaMap[householdStatusFilter].chipClass}`}
+                                    title="Remover filtro de status"
+                                  >
+                                    <span>{statusMetaMap[householdStatusFilter].label}</span>
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                )}
+                                {householdCategoryFilter !== 'all' && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setHouseholdCategoryFilter('all')}
+                                    className="px-2 py-1 rounded-lg text-[11px] font-black border border-blue-500/50 text-blue-500 dark:text-blue-400 bg-blue-500/10 cursor-pointer flex items-center gap-1 transition-opacity hover:opacity-80"
+                                    title="Remover filtro de categoria"
+                                  >
+                                    <span>{houseCategoryLabelMap[householdCategoryFilter] || householdCategoryFilter}</span>
+                                    <X className="w-3 h-3" />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setHouseholdStatusFilter('all');
+                                    setHouseholdCategoryFilter('all');
+                                  }}
+                                  className={`text-[11px] font-bold ${mutedText} hover:text-rose-400 underline cursor-pointer ml-0.5`}
+                                >
+                                  Limpar
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })()}
                   </div>
 
                   {/* Grid das Contas Cadastradas */}
@@ -14082,7 +14376,7 @@ export default function App() {
                       }
                       if (householdStatusFilter !== 'all') {
                         const { totalPaid } = getHouseholdExpenseMonthPayments(item, selectedFinanceMonth);
-                        const dueInfo = getExpenseDueInfo(item, totalPaid, selectedFinanceMonth);
+                        const dueInfo = getExpenseDueInfo(item, totalPaid, selectedFinanceMonth, currentDayStr);
                         if (householdStatusFilter === 'paid') return dueInfo.status === 'paid';
                         if (householdStatusFilter === 'pending') return dueInfo.status !== 'paid';
                         if (householdStatusFilter === 'overdue') return dueInfo.status === 'overdue';
@@ -14097,13 +14391,27 @@ export default function App() {
                           <p className={`text-xs ${mutedText}`}>
                             Nenhuma despesa encontrada para os filtros selecionados.
                           </p>
-                          <button
-                            type="button"
-                            onClick={() => openNewHouseholdExpenseModal('mensal')}
-                            className="px-4 py-2 rounded-xl text-xs font-black bg-blue-600 text-white cursor-pointer"
-                          >
-                            + Cadastrar Nova Conta
-                          </button>
+                          <div className="flex items-center justify-center gap-2 flex-wrap">
+                            {(householdStatusFilter !== 'all' || householdCategoryFilter !== 'all') && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setHouseholdStatusFilter('all');
+                                  setHouseholdCategoryFilter('all');
+                                }}
+                                className={`px-3.5 py-2 rounded-xl text-xs font-bold border ${dividerBorder} ${primaryText} cursor-pointer hover:border-blue-500`}
+                              >
+                                Limpar Filtros
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => openNewHouseholdExpenseModal('mensal')}
+                              className="px-4 py-2 rounded-xl text-xs font-black bg-blue-600 text-white cursor-pointer"
+                            >
+                              + Cadastrar Nova Conta
+                            </button>
+                          </div>
                         </div>
                       );
                     }
@@ -14111,20 +14419,24 @@ export default function App() {
                     return (
                       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
                         {filteredList.map(item => {
+                          const activeFinanceYM = selectedFinanceMonth || currentDayStr.slice(0, 7);
+                          const isPastFinanceMonth = activeFinanceYM < currentDayStr.slice(0, 7);
                           const { totalPaid } = getHouseholdExpenseMonthPayments(item, selectedFinanceMonth);
-                          const dueInfo = getExpenseDueInfo(item, totalPaid, selectedFinanceMonth);
+                          const dueInfo = getExpenseDueInfo(item, totalPaid, selectedFinanceMonth, currentDayStr);
                           const isPaid = dueInfo.status === 'paid';
                           const expectedVal = item.recurrenceType === 'interval_days' && item.totalCost && item.totalCost > 0
                             ? item.totalCost
                             : Number(item.monthlyAmount || 0);
-                          const isExplicitlyUnpaid = Boolean(item.unpaidMonths && item.unpaidMonths.includes(selectedFinanceMonth || todayStr().slice(0, 7)));
+                          const isExplicitlyUnpaid = Boolean(item.unpaidMonths && item.unpaidMonths.includes(activeFinanceYM));
                           const remainingVal = isExplicitlyUnpaid ? expectedVal : Math.max(0, expectedVal - totalPaid);
-                          const houseRateioDays = getExpenseRateioDays(
+                          const houseRateioInfo = getExpenseRateioDetails(
                             item.selectedDates,
                             financialIntelligence.remainingDaysInMonth,
-                            selectedFinanceMonth
+                            activeFinanceYM,
+                            currentDayStr
                           );
-                          const dailyShare = Number(item.monthlyAmount || 0) / houseRateioDays;
+                          const houseRateioDays = houseRateioInfo.days;
+                          const dailyShare = isPaid ? 0 : remainingVal / Math.max(1, houseRateioDays);
                           const isInterval = item.recurrenceType === 'interval_days' && (item.intervalDays || 0) > 0;
 
                           const categoryColors: Record<string, { label: string; badge: string }> = {
@@ -14232,6 +14544,15 @@ export default function App() {
                                     <span className={`text-xs font-extrabold tabular-nums ${isPaid ? 'text-emerald-400 font-black' : 'text-sky-400'}`}>
                                       {isPaid ? fmtCurrencyExact(totalPaid) : `${fmtCurrencyExact(dailyShare)}/dia`}
                                     </span>
+                                    {!isPaid && (
+                                      <span className="text-[10px] font-bold text-sky-400/90 block mt-0.5 tabular-nums">
+                                        {isPastFinanceMonth
+                                          ? `${houseRateioDays} ${houseRateioDays === 1 ? 'dia' : 'dias'} no mês`
+                                          : `${houseRateioDays === 1 ? 'Falta 1 dia' : `Faltam ${houseRateioDays} dias`}${
+                                              houseRateioInfo.source === 'calendar' ? ' · calendário' : ' no mês'
+                                            }`}
+                                      </span>
+                                    )}
                                   </div>
                                 </div>
 
@@ -21161,12 +21482,17 @@ export default function App() {
 
       {/* MODAL MINIMALISTA DE CALENDÁRIO COMPARTILHADO PARA SELEÇÃO LIVRE DE DIAS */}
       {calendarPickerTarget && (() => {
-        const currentSelectedDates =
+        const isExpenseCalendar = calendarPickerTarget === 'bike' || calendarPickerTarget === 'household';
+        const today = currentDayStr;
+        const rawSelectedDates =
           calendarPickerTarget === 'projected'
             ? projectedSelectedDates
             : calendarPickerTarget === 'bike'
             ? bikeDraft.selectedDates || []
             : householdDraft.selectedDates || [];
+        const currentSelectedDates = isExpenseCalendar
+          ? rawSelectedDates.filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= today)
+          : rawSelectedDates;
 
         const [calY, calM] = calendarPickerMonth.split('-').map(Number);
         const yearNum = calY || new Date().getFullYear();
@@ -21175,18 +21501,24 @@ export default function App() {
         const daysInMonth = new Date(yearNum, monthNum, 0).getDate();
         const monthPrefix = `${yearNum}-${String(monthNum).padStart(2, '0')}`;
         const monthLabel = `${PT_BR_MONTH_NAMES[monthNum - 1] || monthNum} de ${yearNum}`;
-        const today = todayStr();
 
         const monthAllDates: string[] = [];
         for (let d = 1; d <= daysInMonth; d++) {
           monthAllDates.push(`${monthPrefix}-${String(d).padStart(2, '0')}`);
         }
+        const selectableMonthDates = isExpenseCalendar
+          ? monthAllDates.filter(d => d >= today)
+          : monthAllDates;
         const selectedSet = new Set(currentSelectedDates);
-        const allMonthSelected = monthAllDates.every(d => selectedSet.has(d));
-        const selectedInCurrentMonthCount = monthAllDates.filter(d => selectedSet.has(d)).length;
+        const allMonthSelected =
+          selectableMonthDates.length > 0 && selectableMonthDates.every(d => selectedSet.has(d));
+        const selectedInCurrentMonthCount = selectableMonthDates.filter(d => selectedSet.has(d)).length;
 
         const applySelectedDates = (nextDates: string[]) => {
-          const sorted = Array.from(new Set(nextDates)).sort();
+          const filtered = isExpenseCalendar
+            ? nextDates.filter(d => /^\d{4}-\d{2}-\d{2}$/.test(d) && d >= today)
+            : nextDates;
+          const sorted = Array.from(new Set(filtered)).sort();
           if (calendarPickerTarget === 'projected') {
             setProjectedSelectedDates(sorted);
             const rate = parseFloat(projectedDailyRate.replace(',', '.')) || 0;
@@ -21209,6 +21541,7 @@ export default function App() {
         };
 
         const toggleDaySelection = (ymd: string) => {
+          if (isExpenseCalendar && ymd < today) return;
           if (selectedSet.has(ymd)) {
             applySelectedDates(currentSelectedDates.filter(d => d !== ymd));
           } else {
@@ -21217,10 +21550,11 @@ export default function App() {
         };
 
         const toggleSelectWholeMonth = () => {
+          if (selectableMonthDates.length === 0) return;
           if (allMonthSelected) {
             applySelectedDates(currentSelectedDates.filter(d => !d.startsWith(monthPrefix)));
           } else {
-            applySelectedDates([...currentSelectedDates, ...monthAllDates]);
+            applySelectedDates([...currentSelectedDates, ...selectableMonthDates]);
           }
         };
 
@@ -21238,9 +21572,7 @@ export default function App() {
         const subtitle =
           calendarPickerTarget === 'projected'
             ? 'Toque nos dias em que você irá rodar'
-            : calendarPickerTarget === 'bike'
-            ? 'Toque nos dias que contarão no cálculo de quanto rodar por dia (não altera o vencimento)'
-            : 'Toque nos dias que contarão no cálculo de quanto rodar por dia (não altera o vencimento)';
+            : 'Toque nos dias que contarão no rateio diário (dias passados são desmarcados automaticamente)';
 
         return (
           <div
@@ -21291,7 +21623,7 @@ export default function App() {
                     {monthLabel}
                   </div>
                   <div className={`text-[10px] font-bold ${mutedText}`}>
-                    {selectedInCurrentMonthCount} de {daysInMonth} dias marcados neste mês
+                    {selectedInCurrentMonthCount} de {selectableMonthDates.length} {isExpenseCalendar ? 'dias restantes' : 'dias'} marcados neste mês
                   </div>
                 </div>
 
@@ -21310,13 +21642,22 @@ export default function App() {
                 <button
                   type="button"
                   onClick={toggleSelectWholeMonth}
-                  className={`px-3 py-1.5 rounded-xl text-[11px] font-black bg-transparent border cursor-pointer transition-colors ${
-                    allMonthSelected
-                      ? 'border-[#FF6A1A] text-[#FF6A1A]'
-                      : `${dividerBorder} ${secondaryText} hover:border-[#FF6A1A]`
+                  disabled={selectableMonthDates.length === 0}
+                  className={`px-3 py-1.5 rounded-xl text-[11px] font-black bg-transparent border transition-colors ${
+                    selectableMonthDates.length === 0
+                      ? `${dividerBorder} ${mutedText} opacity-45 cursor-not-allowed`
+                      : allMonthSelected
+                      ? 'border-[#FF6A1A] text-[#FF6A1A] cursor-pointer'
+                      : `${dividerBorder} ${secondaryText} hover:border-[#FF6A1A] cursor-pointer`
                   }`}
                 >
-                  {allMonthSelected ? 'Desmarcar Mês Inteiro' : 'Marcar Todos os Dias do Mês'}
+                  {allMonthSelected
+                    ? isExpenseCalendar
+                      ? 'Desmarcar Dias Restantes'
+                      : 'Desmarcar Mês Inteiro'
+                    : isExpenseCalendar
+                    ? 'Marcar Dias Restantes do Mês'
+                    : 'Marcar Todos os Dias do Mês'}
                 </button>
 
                 {currentSelectedDates.length > 0 && (
@@ -21346,17 +21687,22 @@ export default function App() {
                 ))}
                 {monthAllDates.map((ymd, idx) => {
                   const dayNum = idx + 1;
-                  const isSelected = selectedSet.has(ymd);
+                  const isPastCell = isExpenseCalendar && ymd < today;
+                  const isSelected = !isPastCell && selectedSet.has(ymd);
                   const isTodayCell = ymd === today;
                   return (
                     <button
                       key={ymd}
                       type="button"
+                      disabled={isPastCell}
                       onClick={() => toggleDaySelection(ymd)}
-                      className={`h-10 rounded-xl text-xs font-bold tabular-nums cursor-pointer transition-all flex flex-col items-center justify-center relative border ${
-                        isSelected
-                          ? 'bg-[#FF6A1A]/15 border-[#FF6A1A] text-[#FF6A1A] font-black'
-                          : `bg-transparent ${dividerBorder} ${primaryText} hover:border-[#FF6A1A]/60`
+                      title={isPastCell ? 'Dia já passado (desmarcado automaticamente)' : undefined}
+                      className={`h-10 rounded-xl text-xs font-bold tabular-nums transition-all flex flex-col items-center justify-center relative border ${
+                        isPastCell
+                          ? `bg-transparent ${dividerBorder} ${mutedText} opacity-35 line-through cursor-not-allowed`
+                          : isSelected
+                          ? 'bg-[#FF6A1A]/15 border-[#FF6A1A] text-[#FF6A1A] font-black cursor-pointer'
+                          : `bg-transparent ${dividerBorder} ${primaryText} hover:border-[#FF6A1A]/60 cursor-pointer`
                       }`}
                     >
                       <span>{dayNum}</span>
@@ -21376,7 +21722,7 @@ export default function App() {
               <div className={`mt-4 pt-3.5 border-t ${dividerBorder} flex items-center justify-between gap-3 flex-wrap`}>
                 <div className="text-xs">
                   <div className={`font-black ${primaryText}`}>
-                    {currentSelectedDates.length} dia{currentSelectedDates.length === 1 ? '' : 's'} selecionado{currentSelectedDates.length === 1 ? '' : 's'}
+                    {currentSelectedDates.length} dia{currentSelectedDates.length === 1 ? '' : 's'} {isExpenseCalendar ? 'restante' : 'selecionado'}{currentSelectedDates.length === 1 ? '' : 's'}
                   </div>
                   {dailyRatePreview > 0 && currentSelectedDates.length > 0 && (
                     <div className="text-[11px] font-bold text-sky-400">
@@ -21391,6 +21737,455 @@ export default function App() {
                 >
                   <Check className="w-4 h-4 stroke-[2.5]" />
                   <span>Confirmar Dias</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* MODAL OTIMIZADO DE FILTROS — DESPESAS DA MOTO */}
+      {showBikeFilterModal && (() => {
+        const sourceList = financialIntelligence.enrichedBikeExpenses || financialIntelligence.rawBikeExpenses;
+
+        const statusCounts = {
+          all: sourceList.length,
+          pending: 0,
+          paid: 0,
+          overdue: 0,
+        };
+        const categoryCounts: Record<string, number> = {};
+
+        sourceList.forEach(item => {
+          const { totalPaid } = getBikeExpenseMonthPayments(item, selectedFinanceMonth);
+          const dueInfo = getExpenseDueInfo(item, totalPaid, selectedFinanceMonth, currentDayStr);
+          if (dueInfo.status === 'paid') {
+            statusCounts.paid += 1;
+          } else {
+            statusCounts.pending += 1;
+            if (dueInfo.status === 'overdue') {
+              statusCounts.overdue += 1;
+            }
+          }
+          const catKey = item.category || 'outros';
+          categoryCounts[catKey] = (categoryCounts[catKey] || 0) + 1;
+        });
+
+        const previewFilteredCount = sourceList.filter(item => {
+          if (bikeCategoryFilter !== 'all' && item.category !== bikeCategoryFilter) return false;
+          if (bikeStatusFilter !== 'all') {
+            const { totalPaid } = getBikeExpenseMonthPayments(item, selectedFinanceMonth);
+            const dueInfo = getExpenseDueInfo(item, totalPaid, selectedFinanceMonth, currentDayStr);
+            if (bikeStatusFilter === 'paid') return dueInfo.status === 'paid';
+            if (bikeStatusFilter === 'pending') return dueInfo.status !== 'paid';
+            if (bikeStatusFilter === 'overdue') return dueInfo.status === 'overdue';
+          }
+          return true;
+        }).length;
+
+        const statusOptions: {
+          id: 'all' | 'pending' | 'paid' | 'overdue';
+          label: string;
+          count: number;
+          activeClass: string;
+        }[] = [
+          {
+            id: 'all',
+            label: 'Todas',
+            count: statusCounts.all,
+            activeClass: 'border-[#FF6A1A] bg-[#FF6A1A]/15 text-[#FF6A1A]',
+          },
+          {
+            id: 'pending',
+            label: '⏳ A Pagar',
+            count: statusCounts.pending,
+            activeClass: 'border-[#FF6A1A] bg-[#FF6A1A]/15 text-[#FF6A1A]',
+          },
+          {
+            id: 'paid',
+            label: '✅ Quitadas',
+            count: statusCounts.paid,
+            activeClass: 'border-emerald-500 bg-emerald-500/15 text-emerald-500 dark:text-emerald-400',
+          },
+          {
+            id: 'overdue',
+            label: '🚨 Vencidas',
+            count: statusCounts.overdue,
+            activeClass: 'border-rose-500 bg-rose-500/15 text-rose-500 dark:text-rose-400',
+          },
+        ];
+
+        const categoryOptions: { id: string; icon: string; label: string; count: number }[] = [
+          { id: 'all', icon: '📋', label: 'Todas', count: sourceList.length },
+          { id: 'combustivel', icon: '⛽', label: 'Combustível', count: categoryCounts['combustivel'] || 0 },
+          { id: 'manutencao', icon: '🔧', label: 'Peças', count: categoryCounts['manutencao'] || 0 },
+          { id: 'alimentacao', icon: '🍱', label: 'Alimentação', count: categoryCounts['alimentacao'] || 0 },
+          { id: 'emergencia', icon: '🆘', label: 'Emergência', count: categoryCounts['emergencia'] || 0 },
+          { id: 'imprevisto_mecanico', icon: '⚠️', label: 'Imprevisto', count: categoryCounts['imprevisto_mecanico'] || 0 },
+          { id: 'documentacao', icon: '📄', label: 'Docs/IPVA', count: categoryCounts['documentacao'] || 0 },
+          { id: 'seguro', icon: '🛡️', label: 'Seguro', count: categoryCounts['seguro'] || 0 },
+          { id: 'equipamento', icon: '🪖', label: 'Equipamentos', count: categoryCounts['equipamento'] || 0 },
+          { id: 'outros', icon: '📦', label: 'Outros', count: categoryCounts['outros'] || 0 },
+          ...(dbState.customCategories || []).map(cat => ({
+            id: cat.id,
+            icon: cat.icon || '📁',
+            label: cat.name,
+            count: categoryCounts[cat.id] || 0,
+          })),
+        ];
+
+        const hasActiveFilters = bikeStatusFilter !== 'all' || bikeCategoryFilter !== 'all';
+
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+            onClick={() => setShowBikeFilterModal(false)}
+          >
+            <div
+              className={`w-full max-w-lg rounded-2xl sm:rounded-3xl p-4 sm:p-6 ${modalSurface} my-auto flex flex-col max-h-[86dvh] animate-in fade-in zoom-in-95 duration-200`}
+              onClick={e => e.stopPropagation()}
+            >
+              {/* Cabeçalho */}
+              <div className={`flex items-start justify-between gap-3 pb-3.5 border-b ${dividerBorder} shrink-0`}>
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-transparent border border-[#FF6A1A]/50 flex items-center justify-center text-[#FF6A1A] shrink-0">
+                    <SlidersHorizontal className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className={`text-sm sm:text-base font-black leading-tight ${primaryText}`}>
+                      Filtrar Despesas da Moto
+                    </h3>
+                    <p className={`text-[11px] mt-0.5 ${mutedText}`}>
+                      {previewFilteredCount} de {sourceList.length} despesas exibidas
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowBikeFilterModal(false)}
+                  className={`p-2 rounded-xl shrink-0 cursor-pointer bg-transparent border ${dividerBorder} ${mutedText} hover:text-current`}
+                  aria-label="Fechar filtros"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Conteúdo */}
+              <div className="overflow-y-auto py-4 flex flex-col gap-4">
+                {/* Status */}
+                <div>
+                  <span className={`block text-[11px] font-black uppercase tracking-wider mb-2 ${mutedText}`}>
+                    Status do Mês
+                  </span>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {statusOptions.map(st => {
+                      const isSelected = bikeStatusFilter === st.id;
+                      return (
+                        <button
+                          key={st.id}
+                          type="button"
+                          onClick={() => setBikeStatusFilter(st.id)}
+                          className={`px-2.5 py-2 rounded-xl text-xs border cursor-pointer transition-colors flex items-center justify-between gap-1.5 ${
+                            isSelected
+                              ? `${st.activeClass} font-black`
+                              : `${surfaceSubtle} ${primaryText} font-bold hover:border-[#FF6A1A]/50`
+                          }`}
+                        >
+                          <span className="truncate">{st.label}</span>
+                          <span className="text-[10px] font-black opacity-80 tabular-nums shrink-0">
+                            {st.count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Categoria */}
+                <div>
+                  <span className={`block text-[11px] font-black uppercase tracking-wider mb-2 ${mutedText}`}>
+                    Categoria
+                  </span>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    {categoryOptions.map(cat => {
+                      const isSelected = bikeCategoryFilter === cat.id;
+                      const isEmptyCat = cat.id !== 'all' && cat.count === 0;
+                      return (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          onClick={() => setBikeCategoryFilter(cat.id)}
+                          className={`px-2.5 py-2 rounded-xl text-xs border cursor-pointer transition-colors flex items-center justify-between gap-1.5 ${
+                            isSelected
+                              ? 'border-[#FF6A1A] bg-[#FF6A1A]/15 text-[#FF6A1A] font-black'
+                              : isEmptyCat
+                              ? `${surfaceSubtle} ${mutedText} opacity-60 font-semibold hover:opacity-100 hover:border-[#FF6A1A]/40`
+                              : `${surfaceSubtle} ${primaryText} font-bold hover:border-[#FF6A1A]/50`
+                          }`}
+                        >
+                          <span className="truncate flex items-center gap-1.5 min-w-0">
+                            <span className="shrink-0">{cat.icon}</span>
+                            <span className="truncate">{cat.label}</span>
+                          </span>
+                          <span className="text-[10px] font-black opacity-75 tabular-nums shrink-0">
+                            {cat.count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              {/* Rodapé */}
+              <div className={`flex items-center gap-2.5 pt-3.5 border-t ${dividerBorder} shrink-0`}>
+                <button
+                  type="button"
+                  disabled={!hasActiveFilters}
+                  onClick={() => {
+                    setBikeStatusFilter('all');
+                    setBikeCategoryFilter('all');
+                  }}
+                  className={`px-3.5 py-2.5 rounded-xl text-xs font-bold border ${dividerBorder} transition-colors ${
+                    hasActiveFilters
+                      ? `${primaryText} hover:border-rose-500/60 hover:text-rose-400 cursor-pointer`
+                      : `${mutedText} opacity-45 cursor-not-allowed`
+                  }`}
+                >
+                  Limpar Filtros
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowBikeFilterModal(false)}
+                  className="flex-1 py-2.5 px-4 rounded-xl text-xs sm:text-sm font-black bg-[#FF6A1A] text-black hover:bg-[#ff7b33] cursor-pointer transition-colors flex items-center justify-center gap-1.5"
+                >
+                  <Check className="w-4 h-4 stroke-[2.5]" />
+                  <span>
+                    Aplicar ({previewFilteredCount} {previewFilteredCount === 1 ? 'despesa' : 'despesas'})
+                  </span>
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* MODAL OTIMIZADO DE FILTROS — DESPESAS DA CASA */}
+      {showHouseholdFilterModal && (() => {
+        const sourceList = financialIntelligence.rawHouseholdExpenses;
+
+        const statusCounts = {
+          all: sourceList.length,
+          pending: 0,
+          paid: 0,
+          overdue: 0,
+        };
+        const categoryCounts: Record<string, number> = {};
+
+        sourceList.forEach(item => {
+          const { totalPaid } = getHouseholdExpenseMonthPayments(item, selectedFinanceMonth);
+          const dueInfo = getExpenseDueInfo(item, totalPaid, selectedFinanceMonth, currentDayStr);
+          if (dueInfo.status === 'paid') {
+            statusCounts.paid += 1;
+          } else {
+            statusCounts.pending += 1;
+            if (dueInfo.status === 'overdue') {
+              statusCounts.overdue += 1;
+            }
+          }
+          const catKey = item.category || 'outros';
+          categoryCounts[catKey] = (categoryCounts[catKey] || 0) + 1;
+        });
+
+        const previewFilteredCount = sourceList.filter(item => {
+          if (householdCategoryFilter !== 'all' && item.category !== householdCategoryFilter) return false;
+          if (householdStatusFilter !== 'all') {
+            const { totalPaid } = getHouseholdExpenseMonthPayments(item, selectedFinanceMonth);
+            const dueInfo = getExpenseDueInfo(item, totalPaid, selectedFinanceMonth, currentDayStr);
+            if (householdStatusFilter === 'paid') return dueInfo.status === 'paid';
+            if (householdStatusFilter === 'pending') return dueInfo.status !== 'paid';
+            if (householdStatusFilter === 'overdue') return dueInfo.status === 'overdue';
+          }
+          return true;
+        }).length;
+
+        const statusOptions: {
+          id: 'all' | 'pending' | 'paid' | 'overdue';
+          label: string;
+          count: number;
+          activeClass: string;
+        }[] = [
+          {
+            id: 'all',
+            label: 'Todas',
+            count: statusCounts.all,
+            activeClass: 'border-blue-500 bg-blue-500/15 text-blue-500 dark:text-blue-400',
+          },
+          {
+            id: 'pending',
+            label: '⏳ A Pagar',
+            count: statusCounts.pending,
+            activeClass: 'border-blue-500 bg-blue-500/15 text-blue-500 dark:text-blue-400',
+          },
+          {
+            id: 'paid',
+            label: '✅ Quitadas',
+            count: statusCounts.paid,
+            activeClass: 'border-emerald-500 bg-emerald-500/15 text-emerald-500 dark:text-emerald-400',
+          },
+          {
+            id: 'overdue',
+            label: '🚨 Vencidas',
+            count: statusCounts.overdue,
+            activeClass: 'border-rose-500 bg-rose-500/15 text-rose-500 dark:text-rose-400',
+          },
+        ];
+
+        const categoryOptions: { id: string; icon: string; label: string; count: number }[] = [
+          { id: 'all', icon: '📋', label: 'Todas', count: sourceList.length },
+          { id: 'moradia', icon: '🏠', label: 'Moradia', count: categoryCounts['moradia'] || 0 },
+          { id: 'utilidades', icon: '⚡', label: 'Utilidades', count: categoryCounts['utilidades'] || 0 },
+          { id: 'alimentacao', icon: '🛒', label: 'Alimentação', count: categoryCounts['alimentacao'] || 0 },
+          { id: 'conectividade', icon: '📶', label: 'Internet/Cel', count: categoryCounts['conectividade'] || 0 },
+          { id: 'saude', icon: '💊', label: 'Saúde', count: categoryCounts['saude'] || 0 },
+          { id: 'outros', icon: '📦', label: 'Outros', count: categoryCounts['outros'] || 0 },
+          ...(dbState.customCategories || []).map(cat => ({
+            id: cat.id,
+            icon: cat.icon || '📁',
+            label: cat.name,
+            count: categoryCounts[cat.id] || 0,
+          })),
+        ];
+
+        const hasActiveFilters = householdStatusFilter !== 'all' || householdCategoryFilter !== 'all';
+
+        return (
+          <div
+            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 overflow-y-auto"
+            onClick={() => setShowHouseholdFilterModal(false)}
+          >
+            <div
+              className={`w-full max-w-lg rounded-2xl sm:rounded-3xl p-4 sm:p-6 ${modalSurface} my-auto flex flex-col max-h-[86dvh] animate-in fade-in zoom-in-95 duration-200`}
+              onClick={e => e.stopPropagation()}
+            >
+              {/* Cabeçalho */}
+              <div className={`flex items-start justify-between gap-3 pb-3.5 border-b ${dividerBorder} shrink-0`}>
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-transparent border border-blue-500/50 flex items-center justify-center text-blue-500 dark:text-blue-400 shrink-0">
+                    <SlidersHorizontal className="w-4 h-4" />
+                  </div>
+                  <div>
+                    <h3 className={`text-sm sm:text-base font-black leading-tight ${primaryText}`}>
+                      Filtrar Contas da Casa
+                    </h3>
+                    <p className={`text-[11px] mt-0.5 ${mutedText}`}>
+                      {previewFilteredCount} de {sourceList.length} contas exibidas
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowHouseholdFilterModal(false)}
+                  className={`p-2 rounded-xl shrink-0 cursor-pointer bg-transparent border ${dividerBorder} ${mutedText} hover:text-current`}
+                  aria-label="Fechar filtros"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Conteúdo */}
+              <div className="overflow-y-auto py-4 flex flex-col gap-4">
+                {/* Status */}
+                <div>
+                  <span className={`block text-[11px] font-black uppercase tracking-wider mb-2 ${mutedText}`}>
+                    Status do Mês
+                  </span>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    {statusOptions.map(st => {
+                      const isSelected = householdStatusFilter === st.id;
+                      return (
+                        <button
+                          key={st.id}
+                          type="button"
+                          onClick={() => setHouseholdStatusFilter(st.id)}
+                          className={`px-2.5 py-2 rounded-xl text-xs border cursor-pointer transition-colors flex items-center justify-between gap-1.5 ${
+                            isSelected
+                              ? `${st.activeClass} font-black`
+                              : `${surfaceSubtle} ${primaryText} font-bold hover:border-blue-500/50`
+                          }`}
+                        >
+                          <span className="truncate">{st.label}</span>
+                          <span className="text-[10px] font-black opacity-80 tabular-nums shrink-0">
+                            {st.count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Categoria */}
+                <div>
+                  <span className={`block text-[11px] font-black uppercase tracking-wider mb-2 ${mutedText}`}>
+                    Categoria
+                  </span>
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                    {categoryOptions.map(cat => {
+                      const isSelected = householdCategoryFilter === cat.id;
+                      const isEmptyCat = cat.id !== 'all' && cat.count === 0;
+                      return (
+                        <button
+                          key={cat.id}
+                          type="button"
+                          onClick={() => setHouseholdCategoryFilter(cat.id)}
+                          className={`px-2.5 py-2 rounded-xl text-xs border cursor-pointer transition-colors flex items-center justify-between gap-1.5 ${
+                            isSelected
+                              ? 'border-blue-500 bg-blue-500/15 text-blue-500 dark:text-blue-400 font-black'
+                              : isEmptyCat
+                              ? `${surfaceSubtle} ${mutedText} opacity-60 font-semibold hover:opacity-100 hover:border-blue-500/40`
+                              : `${surfaceSubtle} ${primaryText} font-bold hover:border-blue-500/50`
+                          }`}
+                        >
+                          <span className="truncate flex items-center gap-1.5 min-w-0">
+                            <span className="shrink-0">{cat.icon}</span>
+                            <span className="truncate">{cat.label}</span>
+                          </span>
+                          <span className="text-[10px] font-black opacity-75 tabular-nums shrink-0">
+                            {cat.count}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+
+              {/* Rodapé */}
+              <div className={`flex items-center gap-2.5 pt-3.5 border-t ${dividerBorder} shrink-0`}>
+                <button
+                  type="button"
+                  disabled={!hasActiveFilters}
+                  onClick={() => {
+                    setHouseholdStatusFilter('all');
+                    setHouseholdCategoryFilter('all');
+                  }}
+                  className={`px-3.5 py-2.5 rounded-xl text-xs font-bold border ${dividerBorder} transition-colors ${
+                    hasActiveFilters
+                      ? `${primaryText} hover:border-rose-500/60 hover:text-rose-400 cursor-pointer`
+                      : `${mutedText} opacity-45 cursor-not-allowed`
+                  }`}
+                >
+                  Limpar Filtros
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowHouseholdFilterModal(false)}
+                  className="flex-1 py-2.5 px-4 rounded-xl text-xs sm:text-sm font-black bg-blue-600 text-white hover:bg-blue-500 cursor-pointer transition-colors flex items-center justify-center gap-1.5"
+                >
+                  <Check className="w-4 h-4 stroke-[2.5]" />
+                  <span>
+                    Aplicar ({previewFilteredCount} {previewFilteredCount === 1 ? 'conta' : 'contas'})
+                  </span>
                 </button>
               </div>
             </div>
