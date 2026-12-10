@@ -8,6 +8,7 @@ export interface FlexReportPdfStats {
   failed: number;
   baseTotal: number;
   bonusTotal: number;
+  discountTotal?: number;
   grandTotal: number;
   denom: number;
   successRate: number;
@@ -166,7 +167,9 @@ export function buildFlexReportPdf(params: FlexReportPdfParams): GeneratedFlexRe
       label: 'GANHOS ACUMULADOS',
       value: fmtMoney(stats.grandTotal),
       sub:
-        stats.bonusTotal > 0
+        (stats.discountTotal || 0) > 0
+          ? `Base ${fmtMoney(stats.baseTotal)} - Desc. ${fmtMoney(stats.discountTotal || 0)}`
+          : stats.bonusTotal > 0
           ? `Base ${fmtMoney(stats.baseTotal)} + Bonus`
           : `${stats.routeCount} ${stats.routeCount === 1 ? 'rota' : 'rotas'}`,
       bg: [255, 247, 237] as const,
@@ -308,9 +311,12 @@ export function buildFlexReportPdf(params: FlexReportPdfParams): GeneratedFlexRe
       doc.setTextColor(51, 65, 85);
       doc.text(formatDatePt(r.date), col.dateX, textY);
 
+      const routeDisc = Number(r.discountAmount) || 0;
+      const routeTitle =
+        routeDisc > 0 ? `${r.routeName || 'Flex'} (-${fmtMoney(routeDisc)})` : r.routeName || 'Flex';
       doc.setFont('helvetica', 'bold');
       doc.setTextColor(15, 23, 42);
-      doc.text(fitTextToWidth(doc, r.routeName || 'Flex', 44), col.companyX, textY);
+      doc.text(fitTextToWidth(doc, routeTitle, 44), col.companyX, textY);
 
       doc.setFont('helvetica', 'normal');
       doc.setTextColor(51, 65, 85);

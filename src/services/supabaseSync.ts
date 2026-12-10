@@ -65,13 +65,40 @@ export interface ProjectedRevenueBalanceInfo {
 
 export type PackageBonusType = 'fixed' | 'per_package';
 
+export interface PackageCompanyBreakdown {
+  jtExpress?: number;
+  anjun?: number;
+  imile?: number;
+}
+
+export interface PackageCompanyStats {
+  loaded: number;
+  delivered: number;
+  failed: number;
+  transferredOut?: number;
+  transferredIn?: number;
+  discountAmount?: number;
+  discountNote?: string;
+}
+
+export interface PackageCompanyStatsMap {
+  jtExpress?: PackageCompanyStats;
+  anjun?: PackageCompanyStats;
+  imile?: PackageCompanyStats;
+}
+
 export interface PackageRouteEntry {
   id: string;
   date: string; // YYYY-MM-DD
   routeName: string; // Ex: Shopee, Mercado Livre, Amazon, Loggi, Flex
   loadedPackages: number;
+  loadedByCompany?: PackageCompanyBreakdown;
+  companyStats?: PackageCompanyStatsMap;
   deliveredPackages: number;
   failedPackages: number;
+  transferredOutPackages?: number; // Pacotes sem sucesso transferidos desta rota (mantendo loadedPackages intacto)
+  transferredInPackages?: number; // Pacotes sem sucesso recebidos de outra rota
+  discountAmount?: number; // Soma dos descontos (ex: perda de pacote) em R$
   ratePerPackage: number;
   hasBonus: boolean;
   bonusType: PackageBonusType;
@@ -79,7 +106,7 @@ export interface PackageRouteEntry {
   bonusAmount: number; // Total calculado de bônus em R$
   bonusReason?: string;
   baseAmount: number; // deliveredPackages * ratePerPackage
-  totalAmount: number; // baseAmount + bonusAmount
+  totalAmount: number; // max(0, baseAmount + bonusAmount - discountAmount)
   routeKm?: number;
   notes?: string;
   linkedEntryId?: number;

@@ -4456,10 +4456,50 @@ export default function App() {
       const receiptDate = route.paymentDate || shiftProjectedYmdDays(route.date, 15);
       const kmValue =
         options?.routeKm !== undefined ? Math.max(0, Number(options.routeKm) || 0) : Math.max(0, Number(route.routeKm) || 0);
+      const companyNotesParts: string[] = [];
+      if (route.companyStats) {
+        const carriers = [
+          { key: 'jtExpress' as const, label: 'J&T' },
+          { key: 'anjun' as const, label: 'Anjun' },
+          { key: 'imile' as const, label: 'IMilLe' },
+        ];
+        for (const c of carriers) {
+          const st = route.companyStats[c.key];
+          if (!st) continue;
+          const l = Number(st.loaded) || 0;
+          const d = Number(st.delivered) || 0;
+          const f = Number(st.failed) || 0;
+          const tr = Number(st.transferredOut) || 0;
+          const disc = Math.max(0, Number(st.discountAmount) || 0);
+          const discNote = typeof st.discountNote === 'string' ? st.discountNote.trim() : '';
+          if (l > 0 || d > 0 || f > 0 || tr > 0 || disc > 0 || discNote) {
+            const parts = [`${c.label} ${d}/${l}`];
+            if (f > 0) parts.push(`${f} s/suc`);
+            if (tr > 0) parts.push(`${tr} transf`);
+            if (disc > 0) parts.push(`-R$ ${disc.toFixed(2).replace('.', ',')}${discNote ? ` (${discNote})` : ''}`);
+            else if (discNote) parts.push(`(${discNote})`);
+            companyNotesParts.push(parts.join(' '));
+          }
+        }
+      } else if (route.loadedByCompany) {
+        if ((route.loadedByCompany.jtExpress || 0) > 0) {
+          companyNotesParts.push(`J&T ${route.loadedByCompany.jtExpress}`);
+        }
+        if ((route.loadedByCompany.anjun || 0) > 0) {
+          companyNotesParts.push(`Anjun ${route.loadedByCompany.anjun}`);
+        }
+        if ((route.loadedByCompany.imile || 0) > 0) {
+          companyNotesParts.push(`IMilLe ${route.loadedByCompany.imile}`);
+        }
+      }
+      const routeDiscount = Math.max(0, Number(route.discountAmount) || 0);
       const projDesc = `Flex · ${route.routeName} (${route.deliveredPackages} pcts · rota ${formatShortYmd(route.date)})`;
       const projNotesParts = [
         `Rota ${formatFullYmd(route.date)}`,
         `${route.deliveredPackages}/${route.loadedPackages} pcts`,
+        ...(companyNotesParts.length > 0 ? [companyNotesParts.join(', ')] : []),
+        ...((route.transferredOutPackages || 0) > 0 ? [`${route.transferredOutPackages} transf.`] : []),
+        ...(routeDiscount > 0 ? [`Desc. -R$ ${routeDiscount.toFixed(2).replace('.', ',')}`] : []),
         ...(kmValue > 0 ? [`${kmValue} km`] : []),
         ...(route.notes ? [route.notes] : []),
       ];

@@ -30,6 +30,9 @@ import {
 import {
   DEFAULT_PACKAGE_COMPANY_PRESETS,
   PackageBonusType,
+  PackageCompanyBreakdown,
+  PackageCompanyStats,
+  PackageCompanyStatsMap,
   PackageRouteEntry,
   ProjectedRevenueItem,
 } from '../services/supabaseSync';
@@ -77,6 +80,307 @@ interface PacotesScreenProps {
 }
 
 const BONUS_REASON_PRESETS = ['Meta de entrega', 'Chuva', 'Área distante', 'Domingo / Feriado', 'Extra de rota'];
+
+type FlexCarrierKey = 'jtExpress' | 'anjun' | 'imile';
+
+const FLEX_CARRIERS: ReadonlyArray<{
+  key: FlexCarrierKey;
+  label: string;
+  shortLabel: string;
+  accentText: string;
+  accentBorder: string;
+  accentBg: string;
+}> = [
+  {
+    key: 'jtExpress',
+    label: 'J&T Express',
+    shortLabel: 'J&T Express',
+    accentText: 'text-rose-400',
+    accentBorder: 'border-rose-500/40',
+    accentBg: 'bg-rose-500/10',
+  },
+  {
+    key: 'anjun',
+    label: 'Anjun',
+    shortLabel: 'Anjun',
+    accentText: 'text-sky-400',
+    accentBorder: 'border-sky-500/40',
+    accentBg: 'bg-sky-500/10',
+  },
+  {
+    key: 'imile',
+    label: 'IMilLe',
+    shortLabel: 'IMilLe',
+    accentText: 'text-emerald-400',
+    accentBorder: 'border-emerald-500/40',
+    accentBg: 'bg-emerald-500/10',
+  },
+];
+
+function normalizeCompanyBreakdown(raw?: PackageCompanyBreakdown): {
+  jtExpress: number;
+  anjun: number;
+  imile: number;
+} {
+  return {
+    jtExpress: Math.max(0, Math.floor(Number(raw?.jtExpress) || 0)),
+    anjun: Math.max(0, Math.floor(Number(raw?.anjun) || 0)),
+    imile: Math.max(0, Math.floor(Number(raw?.imile) || 0)),
+  };
+}
+
+type CompanyFieldKey = 'loaded' | 'delivered' | 'failed' | 'transferredOut';
+
+interface CompanyDraftEntry {
+  loaded: string;
+  delivered: string;
+  failed: string;
+  transferredOut: string;
+  transferredIn: number;
+  discountAmount: string;
+  discountNote: string;
+}
+
+type CompanyFormDrafts = Record<FlexCarrierKey, CompanyDraftEntry>;
+
+function makeEmptyCompanyDrafts(): CompanyFormDrafts {
+  return {
+    jtExpress: {
+      loaded: '',
+      delivered: '',
+      failed: '',
+      transferredOut: '',
+      transferredIn: 0,
+      discountAmount: '',
+      discountNote: '',
+    },
+    anjun: {
+      loaded: '',
+      delivered: '',
+      failed: '',
+      transferredOut: '',
+      transferredIn: 0,
+      discountAmount: '',
+      discountNote: '',
+    },
+    imile: {
+      loaded: '',
+      delivered: '',
+      failed: '',
+      transferredOut: '',
+      transferredIn: 0,
+      discountAmount: '',
+      discountNote: '',
+    },
+  };
+}
+
+function normalizeCompanyStatsMap(item?: PackageRouteEntry | null): Record<
+  FlexCarrierKey,
+  {
+    loaded: number;
+    delivered: number;
+    failed: number;
+    transferredOut: number;
+    transferredIn: number;
+    discountAmount: number;
+    discountNote: string;
+  }
+> {
+  const empty = {
+    loaded: 0,
+    delivered: 0,
+    failed: 0,
+    transferredOut: 0,
+    transferredIn: 0,
+    discountAmount: 0,
+    discountNote: '',
+  };
+  if (!item) {
+    return { jtExpress: { ...empty }, anjun: { ...empty }, imile: { ...empty } };
+  }
+  const legacyLoaded = normalizeCompanyBreakdown(item.loadedByCompany);
+  const out: Record<
+    FlexCarrierKey,
+    {
+      loaded: number;
+      delivered: number;
+      failed: number;
+      transferredOut: number;
+      transferredIn: number;
+      discountAmount: number;
+      discountNote: string;
+    }
+  > = {
+    jtExpress: { ...empty },
+    anjun: { ...empty },
+    imile: { ...empty },
+  };
+  for (const c of FLEX_CARRIERS) {
+    const raw = item.companyStats?.[c.key];
+    const loadedVal = Math.max(0, Math.floor(Number(raw?.loaded) || legacyLoaded[c.key] || 0));
+    out[c.key] = {
+      loaded: loadedVal,
+      delivered: Math.max(0, Math.floor(Number(raw?.delivered) || 0)),
+      failed: Math.max(0, Math.floor(Number(raw?.failed) || 0)),
+      transferredOut: Math.max(0, Math.floor(Number(raw?.transferredOut) || 0)),
+      transferredIn: Math.max(0, Math.floor(Number(raw?.transferredIn) || 0)),
+      discountAmount: Math.max(0, Math.round((Number(raw?.discountAmount) || 0) * 100) / 100),
+      discountNote: typeof raw?.discountNote === 'string' ? raw.discountNote.trim() : '',
+    };
+  }
+  return out;
+}
+
+function initCompanyDraftsFromRoute(item: PackageRouteEntry, isDuplicate = false): CompanyFormDrafts {
+  const drafts = makeEmptyCompanyDrafts();
+  const hasExplicitStats = Boolean(
+    item.companyStats &&
+      FLEX_CARRIERS.some(c => {
+        const st = item.companyStats?.[c.key];
+        return (
+          st &&
+          ((Number(st.loaded) || 0) > 0 ||
+            (Number(st.delivered) || 0) > 0 ||
+            (Number(st.failed) || 0) > 0 ||
+            (Number(st.transferredOut) || 0) > 0 ||
+            (Number(st.transferredIn) || 0) > 0 ||
+            (Number(st.discountAmount) || 0) > 0 ||
+            Boolean(st.discountNote && st.discountNote.trim()))
+        );
+      })
+  );
+
+  if (hasExplicitStats) {
+    const norm = normalizeCompanyStatsMap(item);
+    for (const c of FLEX_CARRIERS) {
+      const st = norm[c.key];
+      const hasAny =
+        st.loaded > 0 ||
+        st.delivered > 0 ||
+        st.failed > 0 ||
+        (!isDuplicate &&
+          (st.transferredOut > 0 ||
+            st.transferredIn > 0 ||
+            st.discountAmount > 0 ||
+            Boolean(st.discountNote)));
+      if (hasAny) {
+        drafts[c.key] = {
+          loaded: st.loaded > 0 ? String(st.loaded) : '',
+          delivered: st.delivered > 0 || st.loaded > 0 ? String(st.delivered) : '',
+          failed: st.failed > 0 ? String(st.failed) : '',
+          transferredOut: !isDuplicate && st.transferredOut > 0 ? String(st.transferredOut) : '',
+          transferredIn: !isDuplicate ? st.transferredIn : 0,
+          discountAmount:
+            !isDuplicate && st.discountAmount > 0 ? String(st.discountAmount).replace('.', ',') : '',
+          discountNote: !isDuplicate ? st.discountNote : '',
+        };
+      }
+    }
+    return drafts;
+  }
+
+  const legacy = normalizeCompanyBreakdown(item.loadedByCompany);
+  const activeLegacyKeys = FLEX_CARRIERS.filter(c => legacy[c.key] > 0).map(c => c.key);
+  for (const key of activeLegacyKeys) {
+    drafts[key].loaded = String(legacy[key]);
+  }
+  if (activeLegacyKeys.length === 1) {
+    const onlyKey = activeLegacyKeys[0];
+    drafts[onlyKey].delivered = String(Math.max(0, Number(item.deliveredPackages) || 0));
+    drafts[onlyKey].failed =
+      (Number(item.failedPackages) || 0) > 0 ? String(Math.floor(Number(item.failedPackages))) : '';
+    drafts[onlyKey].transferredOut =
+      !isDuplicate && (Number(item.transferredOutPackages) || 0) > 0
+        ? String(Math.floor(Number(item.transferredOutPackages)))
+        : '';
+    drafts[onlyKey].transferredIn = !isDuplicate
+      ? Math.max(0, Math.floor(Number(item.transferredInPackages) || 0))
+      : 0;
+  }
+  return drafts;
+}
+
+function hasAnyCompanyStats(item: PackageRouteEntry): boolean {
+  const norm = normalizeCompanyStatsMap(item);
+  return FLEX_CARRIERS.some(c => {
+    const st = norm[c.key];
+    return (
+      st.loaded > 0 ||
+      st.delivered > 0 ||
+      st.failed > 0 ||
+      st.transferredOut > 0 ||
+      st.transferredIn > 0 ||
+      st.discountAmount > 0 ||
+      Boolean(st.discountNote)
+    );
+  });
+}
+
+const FlexCarrierLogo: React.FC<{
+  company: FlexCarrierKey;
+  size?: 'sm' | 'md';
+}> = ({ company, size = 'md' }) => {
+  const dims = size === 'sm' ? 'w-7 h-7' : 'w-9 h-9';
+
+  if (company === 'jtExpress') {
+    return (
+      <svg
+        viewBox="0 0 40 40"
+        className={`${dims} shrink-0 rounded-lg`}
+        aria-hidden="true"
+      >
+        <rect width="40" height="40" rx="9" fill="#E11D48" />
+        <path d="M27 7L34 7L29 14L23 14Z" fill="#FDA4AF" opacity="0.9" />
+        <text
+          x="20"
+          y="26"
+          textAnchor="middle"
+          fill="#FFFFFF"
+          fontSize="14"
+          fontWeight="900"
+          fontFamily="system-ui, -apple-system, sans-serif"
+          letterSpacing="-0.5"
+        >
+          J&amp;T
+        </text>
+      </svg>
+    );
+  }
+
+  if (company === 'anjun') {
+    return (
+      <svg
+        viewBox="0 0 40 40"
+        className={`${dims} shrink-0 rounded-lg`}
+        aria-hidden="true"
+      >
+        <rect width="40" height="40" rx="9" fill="#0284C7" />
+        <path
+          d="M9 28L18.5 11H23L31 28H25.8L24.1 24H16.2L14.4 28H9ZM17.8 20.2H22.6L20.3 14.8L17.8 20.2Z"
+          fill="#FFFFFF"
+        />
+        <path d="M25 10L33 10L29 15H24.5Z" fill="#7DD3FC" />
+      </svg>
+    );
+  }
+
+  return (
+    <svg
+      viewBox="0 0 40 40"
+      className={`${dims} shrink-0 rounded-lg`}
+      aria-hidden="true"
+    >
+      <rect width="40" height="40" rx="9" fill="#059669" />
+      <circle cx="11.5" cy="12" r="2.6" fill="#FACC15" />
+      <rect x="9.3" y="16.5" width="4.4" height="12.5" rx="1.8" fill="#FFFFFF" />
+      <path
+        d="M17.5 29V13.5H22.2L25.2 21.8L28.2 13.5H32.8V29H29V19.2L26.2 26.8H24.1L21.3 19.2V29H17.5Z"
+        fill="#FFFFFF"
+      />
+    </svg>
+  );
+};
 
 const PT_MONTHS = [
   'Janeiro',
@@ -301,8 +605,13 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
   const [formDate, setFormDate] = useState<string>(() => getLocalTodayYmd());
   const [formRouteName, setFormRouteName] = useState<string>('Flex');
   const [loadedStr, setLoadedStr] = useState<string>('');
+  const [companyDrafts, setCompanyDrafts] = useState<CompanyFormDrafts>(() =>
+    makeEmptyCompanyDrafts()
+  );
   const [deliveredStr, setDeliveredStr] = useState<string>('');
   const [failedStr, setFailedStr] = useState<string>('');
+  const [transferredOutStr, setTransferredOutStr] = useState<string>('');
+  const [transferredInCount, setTransferredInCount] = useState<number>(0);
   const [rateStr, setRateStr] = useState<string>('');
   const [hasBonus, setHasBonus] = useState<boolean>(false);
   const [bonusType, setBonusType] = useState<PackageBonusType>('fixed');
@@ -396,8 +705,15 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
       setFormDate(baseDate);
       setFormRouteName(initialItem.routeName || 'Flex');
       setLoadedStr(String(initialItem.loadedPackages ?? 0));
+      setCompanyDrafts(initCompanyDraftsFromRoute(initialItem, false));
       setDeliveredStr(String(initialItem.deliveredPackages ?? 0));
       setFailedStr(String(initialItem.failedPackages ?? 0));
+      setTransferredOutStr(
+        Number(initialItem.transferredOutPackages) > 0
+          ? String(Math.floor(Number(initialItem.transferredOutPackages)))
+          : ''
+      );
+      setTransferredInCount(Math.max(0, Math.floor(Number(initialItem.transferredInPackages) || 0)));
       setRateStr(initialItem.ratePerPackage ? String(initialItem.ratePerPackage) : '');
       setHasBonus(Boolean(initialItem.hasBonus));
       setBonusType(initialItem.bonusType || 'fixed');
@@ -421,8 +737,11 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
       setFormDate(todayYmd);
       setFormRouteName(duplicateFrom.routeName || 'Flex');
       setLoadedStr(String(duplicateFrom.loadedPackages ?? 0));
+      setCompanyDrafts(initCompanyDraftsFromRoute(duplicateFrom, true));
       setDeliveredStr(String(duplicateFrom.deliveredPackages ?? 0));
       setFailedStr(String(duplicateFrom.failedPackages ?? 0));
+      setTransferredOutStr('');
+      setTransferredInCount(0);
       setRateStr(duplicateFrom.ratePerPackage ? String(duplicateFrom.ratePerPackage) : '');
       setHasBonus(Boolean(duplicateFrom.hasBonus));
       setBonusType(duplicateFrom.bonusType || 'fixed');
@@ -444,8 +763,11 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
     setFormDate(todayYmd);
     setFormRouteName(latestRoute?.routeName || resolvedInitialPresets[0] || 'Flex');
     setLoadedStr('');
+    setCompanyDrafts(makeEmptyCompanyDrafts());
     setDeliveredStr('');
     setFailedStr('');
+    setTransferredOutStr('');
+    setTransferredInCount(0);
     setRateStr(latestRoute?.ratePerPackage ? String(latestRoute.ratePerPackage) : '');
     setHasBonus(false);
     setBonusType('fixed');
@@ -549,9 +871,63 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
     setCompanyEditError('');
   };
 
+  const formCompanyNums = {
+    jtExpress: {
+      loaded: parseNonNegInt(companyDrafts.jtExpress.loaded),
+      delivered: parseNonNegInt(companyDrafts.jtExpress.delivered),
+      failed: parseNonNegInt(companyDrafts.jtExpress.failed),
+      transferredOut: parseNonNegInt(companyDrafts.jtExpress.transferredOut),
+      transferredIn: companyDrafts.jtExpress.transferredIn,
+      discountAmount: Math.round(parseDecimalInput(companyDrafts.jtExpress.discountAmount) * 100) / 100,
+      discountNote: companyDrafts.jtExpress.discountNote.trim(),
+    },
+    anjun: {
+      loaded: parseNonNegInt(companyDrafts.anjun.loaded),
+      delivered: parseNonNegInt(companyDrafts.anjun.delivered),
+      failed: parseNonNegInt(companyDrafts.anjun.failed),
+      transferredOut: parseNonNegInt(companyDrafts.anjun.transferredOut),
+      transferredIn: companyDrafts.anjun.transferredIn,
+      discountAmount: Math.round(parseDecimalInput(companyDrafts.anjun.discountAmount) * 100) / 100,
+      discountNote: companyDrafts.anjun.discountNote.trim(),
+    },
+    imile: {
+      loaded: parseNonNegInt(companyDrafts.imile.loaded),
+      delivered: parseNonNegInt(companyDrafts.imile.delivered),
+      failed: parseNonNegInt(companyDrafts.imile.failed),
+      transferredOut: parseNonNegInt(companyDrafts.imile.transferredOut),
+      transferredIn: companyDrafts.imile.transferredIn,
+      discountAmount: Math.round(parseDecimalInput(companyDrafts.imile.discountAmount) * 100) / 100,
+      discountNote: companyDrafts.imile.discountNote.trim(),
+    },
+  };
+  const formCompanyBreakdownSum =
+    formCompanyNums.jtExpress.loaded + formCompanyNums.anjun.loaded + formCompanyNums.imile.loaded;
+  const formCompanyDeliveredSum =
+    formCompanyNums.jtExpress.delivered +
+    formCompanyNums.anjun.delivered +
+    formCompanyNums.imile.delivered;
+  const formCompanyFailedSum =
+    formCompanyNums.jtExpress.failed + formCompanyNums.anjun.failed + formCompanyNums.imile.failed;
+  const formCompanyTransferredOutSum =
+    formCompanyNums.jtExpress.transferredOut +
+    formCompanyNums.anjun.transferredOut +
+    formCompanyNums.imile.transferredOut;
+  const formDiscountAmount =
+    Math.round(
+      (formCompanyNums.jtExpress.discountAmount +
+        formCompanyNums.anjun.discountAmount +
+        formCompanyNums.imile.discountAmount) *
+        100
+    ) / 100;
+  const anyCompanyHasDeliveredInput = FLEX_CARRIERS.some(
+    c => companyDrafts[c.key].delivered !== ''
+  );
+  const anyCompanyHasFailedInput = FLEX_CARRIERS.some(c => companyDrafts[c.key].failed !== '');
+
   const formLoaded = parseNonNegInt(loadedStr);
   const formDelivered = parseNonNegInt(deliveredStr);
   const formFailed = parseNonNegInt(failedStr);
+  const formTransferredOut = parseNonNegInt(transferredOutStr);
   const formRate = parseDecimalInput(rateStr);
   const formBonusValue = parseDecimalInput(bonusValueStr);
   const formBaseAmount = Math.round(formDelivered * formRate * 100) / 100;
@@ -560,11 +936,127 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
       ? Math.round(formDelivered * formBonusValue * 100) / 100
       : Math.round(formBonusValue * 100) / 100
     : 0;
-  const formTotalAmount = Math.round((formBaseAmount + formBonusAmount) * 100) / 100;
+  const formTotalAmount = Math.max(
+    0,
+    Math.round((formBaseAmount + formBonusAmount - formDiscountAmount) * 100) / 100
+  );
   const formExtraDelivered =
-    formLoaded > 0 && formDelivered > formLoaded ? formDelivered - formLoaded : 0;
-  const formDenominator = formLoaded > 0 ? formLoaded : formDelivered + formFailed;
+    formLoaded > 0 && formDelivered > formLoaded + transferredInCount
+      ? formDelivered - formLoaded - transferredInCount
+      : 0;
+  const formDenominator =
+    formLoaded > 0 ? formLoaded + transferredInCount : formDelivered + formFailed + formTransferredOut;
   const formSuccessPct = formDenominator > 0 ? (formDelivered / formDenominator) * 100 : 0;
+
+  const handleCompanyFieldChange = (
+    company: FlexCarrierKey,
+    field: CompanyFieldKey,
+    raw: string
+  ) => {
+    const clean = raw.replace(/[^\d]/g, '');
+    const curr = companyDrafts[company];
+    const updated: CompanyDraftEntry = { ...curr, [field]: clean };
+
+    if (field === 'loaded') {
+      const nextLoaded = parseNonNegInt(clean);
+      if (clean !== '' && updated.delivered !== '') {
+        const currDeliv = parseNonNegInt(updated.delivered);
+        const currTransf = parseNonNegInt(updated.transferredOut);
+        updated.failed = String(Math.max(0, nextLoaded - currDeliv - currTransf));
+      }
+    } else if (field === 'delivered') {
+      const nextDeliv = parseNonNegInt(clean);
+      if (updated.loaded !== '') {
+        const currLoaded = parseNonNegInt(updated.loaded);
+        const currTransf = parseNonNegInt(updated.transferredOut);
+        updated.failed = String(Math.max(0, currLoaded - nextDeliv - currTransf));
+      }
+    } else if (field === 'failed') {
+      const nextFailed = parseNonNegInt(clean);
+      if (updated.loaded !== '') {
+        const currLoaded = parseNonNegInt(updated.loaded);
+        const currTransf = parseNonNegInt(updated.transferredOut);
+        if (currLoaded >= nextFailed + currTransf) {
+          updated.delivered = String(currLoaded - nextFailed - currTransf);
+        }
+      }
+    } else if (field === 'transferredOut') {
+      const nextTransf = parseNonNegInt(clean);
+      if (updated.loaded !== '' && updated.delivered !== '') {
+        const currLoaded = parseNonNegInt(updated.loaded);
+        const currDeliv = parseNonNegInt(updated.delivered);
+        if (currLoaded >= currDeliv + nextTransf) {
+          updated.failed = String(currLoaded - currDeliv - nextTransf);
+        } else {
+          updated.failed = '0';
+          if (updated.transferredIn === 0 && currLoaded >= nextTransf) {
+            updated.delivered = String(currLoaded - nextTransf);
+          }
+        }
+      }
+    }
+
+    const nextDrafts: CompanyFormDrafts = {
+      ...companyDrafts,
+      [company]: updated,
+    };
+    setCompanyDrafts(nextDrafts);
+
+    const hasLoaded = FLEX_CARRIERS.some(c => nextDrafts[c.key].loaded !== '');
+    const hasDeliv = FLEX_CARRIERS.some(c => nextDrafts[c.key].delivered !== '');
+    const hasFailed = FLEX_CARRIERS.some(c => nextDrafts[c.key].failed !== '');
+    const hasTransfOut = FLEX_CARRIERS.some(c => nextDrafts[c.key].transferredOut !== '');
+
+    const totalLoaded = FLEX_CARRIERS.reduce(
+      (s, c) => s + parseNonNegInt(nextDrafts[c.key].loaded),
+      0
+    );
+    const totalDeliv = FLEX_CARRIERS.reduce(
+      (s, c) => s + parseNonNegInt(nextDrafts[c.key].delivered),
+      0
+    );
+    const totalFailed = FLEX_CARRIERS.reduce(
+      (s, c) => s + parseNonNegInt(nextDrafts[c.key].failed),
+      0
+    );
+    const totalTransfOut = FLEX_CARRIERS.reduce(
+      (s, c) => s + parseNonNegInt(nextDrafts[c.key].transferredOut),
+      0
+    );
+
+    if (hasLoaded) setLoadedStr(String(totalLoaded));
+    else if (field === 'loaded') setLoadedStr('');
+
+    if (hasDeliv) setDeliveredStr(String(totalDeliv));
+    else if (field === 'delivered') setDeliveredStr('');
+
+    if (hasFailed) setFailedStr(String(totalFailed));
+    else if (field === 'failed' || field === 'loaded' || field === 'delivered') {
+      if (!hasDeliv) {
+        // leave manual failedStr untouched when no company delivered is entered
+      } else {
+        setFailedStr(String(totalFailed));
+      }
+    }
+
+    if (hasTransfOut) setTransferredOutStr(String(totalTransfOut));
+    else if (field === 'transferredOut') setTransferredOutStr('');
+  };
+
+  const handleCompanyDiscountChange = (company: FlexCarrierKey, raw: string) => {
+    const clean = raw.replace(/[^0-9.,]/g, '');
+    setCompanyDrafts(prev => ({
+      ...prev,
+      [company]: { ...prev[company], discountAmount: clean },
+    }));
+  };
+
+  const handleCompanyDiscountNoteChange = (company: FlexCarrierKey, val: string) => {
+    setCompanyDrafts(prev => ({
+      ...prev,
+      [company]: { ...prev[company], discountNote: val },
+    }));
+  };
 
   const handleLoadedChange = (raw: string) => {
     const clean = raw.replace(/[^\d]/g, '');
@@ -572,11 +1064,8 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
     const nextLoaded = clean ? parseInt(clean, 10) : 0;
     if (clean !== '' && deliveredStr !== '') {
       const currDeliv = parseInt(deliveredStr, 10) || 0;
-      if (nextLoaded >= currDeliv) {
-        setFailedStr(String(nextLoaded - currDeliv));
-      } else {
-        setFailedStr('0');
-      }
+      const currTransf = parseNonNegInt(transferredOutStr);
+      setFailedStr(String(Math.max(0, nextLoaded - currDeliv - currTransf)));
     }
   };
 
@@ -586,11 +1075,8 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
     const nextDeliv = clean ? parseInt(clean, 10) : 0;
     if (loadedStr !== '') {
       const currLoaded = parseInt(loadedStr, 10) || 0;
-      if (currLoaded >= nextDeliv) {
-        setFailedStr(String(currLoaded - nextDeliv));
-      } else {
-        setFailedStr('0');
-      }
+      const currTransf = parseNonNegInt(transferredOutStr);
+      setFailedStr(String(Math.max(0, currLoaded - nextDeliv - currTransf)));
     }
   };
 
@@ -600,8 +1086,27 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
     const nextFailed = clean ? parseInt(clean, 10) : 0;
     if (loadedStr !== '') {
       const currLoaded = parseInt(loadedStr, 10) || 0;
-      if (currLoaded >= nextFailed) {
-        setDeliveredStr(String(currLoaded - nextFailed));
+      const currTransf = parseNonNegInt(transferredOutStr);
+      if (currLoaded >= nextFailed + currTransf) {
+        setDeliveredStr(String(currLoaded - nextFailed - currTransf));
+      }
+    }
+  };
+
+  const handleTransferredOutChange = (raw: string) => {
+    const clean = raw.replace(/[^\d]/g, '');
+    setTransferredOutStr(clean);
+    const nextTransf = clean ? parseInt(clean, 10) : 0;
+    if (loadedStr !== '' && deliveredStr !== '') {
+      const currLoaded = parseInt(loadedStr, 10) || 0;
+      const currDeliv = parseInt(deliveredStr, 10) || 0;
+      if (currLoaded >= currDeliv + nextTransf) {
+        setFailedStr(String(currLoaded - currDeliv - nextTransf));
+      } else {
+        setFailedStr('0');
+        if (transferredInCount === 0 && currLoaded >= nextTransf) {
+          setDeliveredStr(String(currLoaded - nextTransf));
+        }
       }
     }
   };
@@ -638,16 +1143,63 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
 
     const existing = editingId ? routes.find(r => r.id === editingId) : undefined;
     const nowIso = new Date().toISOString();
-    const resolvedLoaded = formLoaded > 0 ? formLoaded : formDelivered + formFailed;
+    const resolvedLoaded =
+      formLoaded > 0
+        ? formLoaded
+        : formCompanyBreakdownSum > 0
+        ? formCompanyBreakdownSum
+        : formDelivered + formFailed + formTransferredOut;
     const parsedKm = Math.max(0, Math.round(parseDecimalInput(routeKmStr) * 100) / 100);
+    const resolvedBreakdown: PackageCompanyBreakdown | undefined =
+      formCompanyBreakdownSum > 0
+        ? {
+            ...(formCompanyNums.jtExpress.loaded > 0
+              ? { jtExpress: formCompanyNums.jtExpress.loaded }
+              : {}),
+            ...(formCompanyNums.anjun.loaded > 0 ? { anjun: formCompanyNums.anjun.loaded } : {}),
+            ...(formCompanyNums.imile.loaded > 0 ? { imile: formCompanyNums.imile.loaded } : {}),
+          }
+        : undefined;
+
+    const nextCompanyStats: PackageCompanyStatsMap = {};
+    let hasAnyStatEntry = false;
+    for (const c of FLEX_CARRIERS) {
+      const st = formCompanyNums[c.key];
+      const hasCompanyEntry =
+        st.loaded > 0 ||
+        st.delivered > 0 ||
+        st.failed > 0 ||
+        st.transferredOut > 0 ||
+        st.transferredIn > 0 ||
+        st.discountAmount > 0 ||
+        Boolean(st.discountNote);
+      if (hasCompanyEntry) {
+        hasAnyStatEntry = true;
+        const entry: PackageCompanyStats = {
+          loaded: st.loaded,
+          delivered: st.delivered,
+          failed: st.failed,
+          ...(st.transferredOut > 0 ? { transferredOut: st.transferredOut } : {}),
+          ...(st.transferredIn > 0 ? { transferredIn: st.transferredIn } : {}),
+          ...(st.discountAmount > 0 ? { discountAmount: st.discountAmount } : {}),
+          ...(st.discountNote ? { discountNote: st.discountNote } : {}),
+        };
+        nextCompanyStats[c.key] = entry;
+      }
+    }
 
     const payload: PackageRouteEntry = {
       id: editingId || `pkg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
       date: formDate,
       routeName: formRouteName.trim() || 'Rota Flex',
       loadedPackages: resolvedLoaded,
+      loadedByCompany: resolvedBreakdown,
+      companyStats: hasAnyStatEntry ? nextCompanyStats : undefined,
       deliveredPackages: formDelivered,
       failedPackages: formFailed,
+      transferredOutPackages: formTransferredOut > 0 ? formTransferredOut : undefined,
+      transferredInPackages: transferredInCount > 0 ? transferredInCount : undefined,
+      discountAmount: formDiscountAmount > 0 ? formDiscountAmount : undefined,
       ratePerPackage: Math.round(formRate * 100) / 100,
       hasBonus: hasBonus && formBonusAmount > 0,
       bonusType,
@@ -671,9 +1223,9 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
       routeKm: parsedKm,
     };
 
-    // Quando entregues > carregados, abre o modal para transferir pacotes "Sem Sucesso" de outro dia
-    if (formLoaded > 0 && formDelivered > formLoaded) {
-      const extraPackages = formDelivered - formLoaded;
+    // Quando entregues > carregados (+ já recebidos por transferência), abre o modal para transferir pacotes "Sem Sucesso" de outro dia
+    if (resolvedLoaded > 0 && formDelivered > resolvedLoaded + transferredInCount) {
+      const extraPackages = formDelivered - resolvedLoaded - transferredInCount;
       const targetCompany = payload.routeName.trim().toLowerCase();
       const candidates = routes
         .filter(r => r.id !== payload.id && (Number(r.failedPackages) || 0) > 0)
@@ -760,10 +1312,36 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
 
         const oldFailed = Math.max(0, Number(src.failedPackages) || 0);
         const oldLoaded = Math.max(0, Number(src.loadedPackages) || 0);
-        const oldDelivered = Math.max(0, Number(src.deliveredPackages) || 0);
+        const oldTransferredOut = Math.max(0, Number(src.transferredOutPackages) || 0);
         const nextFailed = Math.max(0, oldFailed - qty);
-        const nextLoaded = Math.max(oldDelivered, oldLoaded - qty);
-        const transferOutNote = `${qty} ${qty === 1 ? 'pct sem sucesso transferido' : 'pcts sem sucesso transferidos'} p/ ${targetDateShort}`;
+        const nextTransferredOut = oldTransferredOut + qty;
+
+        let nextSrcCompanyStats: PackageCompanyStatsMap | undefined = src.companyStats;
+        const transferredCompanyNames: string[] = [];
+        if (src.companyStats) {
+          const updatedStats: PackageCompanyStatsMap = { ...src.companyStats };
+          let remainingToDeduct = qty;
+          for (const c of FLEX_CARRIERS) {
+            const st = updatedStats[c.key];
+            if (!st || remainingToDeduct <= 0) continue;
+            const availCoFailed = Math.max(0, Number(st.failed) || 0);
+            if (availCoFailed <= 0) continue;
+            const take = Math.min(availCoFailed, remainingToDeduct);
+            updatedStats[c.key] = {
+              ...st,
+              loaded: Math.max(0, Number(st.loaded) || 0),
+              failed: availCoFailed - take,
+              transferredOut: (Number(st.transferredOut) || 0) + take,
+            };
+            remainingToDeduct -= take;
+            transferredCompanyNames.push(`${c.label}: ${take}`);
+          }
+          nextSrcCompanyStats = updatedStats;
+        }
+
+        const coDetailSuffix =
+          transferredCompanyNames.length > 0 ? ` (${transferredCompanyNames.join(', ')})` : '';
+        const transferOutNote = `${qty} ${qty === 1 ? 'pct sem sucesso transferido' : 'pcts sem sucesso transferidos'} p/ ${targetDateShort}${coDetailSuffix}`;
         const nextSrcNotes = src.notes
           ? src.notes.includes(transferOutNote)
             ? src.notes
@@ -772,8 +1350,10 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
 
         sourceUpdates.push({
           ...src,
-          loadedPackages: nextLoaded,
+          loadedPackages: oldLoaded,
           failedPackages: nextFailed,
+          transferredOutPackages: nextTransferredOut,
+          companyStats: nextSrcCompanyStats,
           notes: nextSrcNotes,
           updatedAt: nowIso,
         });
@@ -787,9 +1367,29 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
           : `${targetPayload.notes} · ${transferInNote}`
         : transferInNote;
 
+      let nextTargetCompanyStats = targetPayload.companyStats;
+      if (targetPayload.companyStats) {
+        const updatedTargetStats: PackageCompanyStatsMap = { ...targetPayload.companyStats };
+        const overDeliveredCarrier = FLEX_CARRIERS.find(c => {
+          const st = updatedTargetStats[c.key];
+          return st && st.delivered > st.loaded + (st.transferredIn || 0);
+        });
+        if (overDeliveredCarrier) {
+          const st = updatedTargetStats[overDeliveredCarrier.key]!;
+          updatedTargetStats[overDeliveredCarrier.key] = {
+            ...st,
+            transferredIn: (Number(st.transferredIn) || 0) + totalAllocatedTransfer,
+          };
+          nextTargetCompanyStats = updatedTargetStats;
+        }
+      }
+
       const updatedTarget: PackageRouteEntry = {
         ...targetPayload,
-        loadedPackages: targetPayload.loadedPackages + totalAllocatedTransfer,
+        loadedPackages: targetPayload.loadedPackages,
+        transferredInPackages:
+          (Number(targetPayload.transferredInPackages) || 0) + totalAllocatedTransfer,
+        companyStats: nextTargetCompanyStats,
         notes: nextTargetNotes,
         updatedAt: nowIso,
       };
@@ -1070,7 +1670,7 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
             )}
           </div>
 
-          {/* Pacotes Carregados / Entregues / Sem Sucesso */}
+          {/* Pacotes Carregados / Entregues / Sem Sucesso / Transferidos */}
           <div className={`rounded-2xl p-3.5 sm:p-4 border ${formExtraDelivered > 0 ? 'border-sky-500/50' : dividerBorder} flex flex-col gap-3`}>
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <span className="text-xs font-black uppercase tracking-wider">Contagem de Pacotes</span>
@@ -1085,7 +1685,192 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
               </span>
             </div>
 
-            <div className="grid grid-cols-3 gap-2.5">
+            {/* Contagem separada por Empresa (J&T Express, Anjun, IMilLe) */}
+            <div className={`rounded-xl p-3 border ${dividerBorder} flex flex-col gap-2.5`}>
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div>
+                  <span className={`text-[11px] font-black uppercase tracking-wider ${mutedText}`}>
+                    Pacotes por Empresa
+                  </span>
+                  <div className={`text-[10px] ${mutedText}`}>
+                    Carregados, entregues e sem sucesso separados de cada empresa
+                  </div>
+                </div>
+                {(formCompanyBreakdownSum > 0 || anyCompanyHasDeliveredInput || anyCompanyHasFailedInput) && (
+                  <span className="text-[11px] font-bold tabular-nums text-[#FF6A1A]">
+                    Soma: {formCompanyBreakdownSum} carreg. · {formCompanyDeliveredSum} entr. · {formCompanyFailedSum} s/ suc.
+                    {formCompanyTransferredOutSum > 0 ? ` · ${formCompanyTransferredOutSum} transf.` : ''}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-col gap-2.5">
+                {FLEX_CARRIERS.map(carrier => {
+                  const draft = companyDrafts[carrier.key];
+                  const nums = formCompanyNums[carrier.key];
+                  const hasActive =
+                    nums.loaded > 0 ||
+                    nums.delivered > 0 ||
+                    nums.failed > 0 ||
+                    nums.transferredOut > 0 ||
+                    nums.transferredIn > 0 ||
+                    nums.discountAmount > 0 ||
+                    Boolean(nums.discountNote);
+                  const coDenom =
+                    nums.loaded > 0
+                      ? nums.loaded + nums.transferredIn
+                      : nums.delivered + nums.failed + nums.transferredOut;
+                  const coPct = coDenom > 0 ? (nums.delivered / coDenom) * 100 : 0;
+
+                  return (
+                    <div
+                      key={carrier.key}
+                      className={`rounded-xl p-3 border flex flex-col gap-2.5 transition-colors ${
+                        hasActive ? carrier.accentBorder : dividerBorder
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <FlexCarrierLogo company={carrier.key} size="md" />
+                          <div className="min-w-0">
+                            <div className={`text-xs sm:text-sm font-black truncate ${hasActive ? carrier.accentText : ''}`}>
+                              {carrier.label}
+                            </div>
+                            {nums.transferredIn > 0 && (
+                              <div className="text-[10px] font-bold text-sky-400 tabular-nums">
+                                +{nums.transferredIn} recebidos por transferência
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0 tabular-nums">
+                          {nums.discountAmount > 0 && (
+                            <span className="text-[11px] font-bold text-rose-400">
+                              -{fmtMoney(nums.discountAmount)}
+                            </span>
+                          )}
+                          {coDenom > 0 && (
+                            <span className="text-[11px] font-bold text-emerald-400">
+                              {coPct.toFixed(0)}% entr.
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                        <div>
+                          <label className={`block text-[10px] font-bold mb-1 ${mutedText}`}>
+                            Carregados
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            value={draft.loaded}
+                            onChange={e =>
+                              handleCompanyFieldChange(carrier.key, 'loaded', e.target.value)
+                            }
+                            placeholder="0"
+                            className={`w-full min-h-[38px] px-2.5 py-1 rounded-lg text-sm font-black tabular-nums outline-none ${inputSurface}`}
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] font-bold mb-1 text-emerald-400">
+                            Entregues
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            value={draft.delivered}
+                            onChange={e =>
+                              handleCompanyFieldChange(carrier.key, 'delivered', e.target.value)
+                            }
+                            placeholder="0"
+                            className={`w-full min-h-[38px] px-2.5 py-1 rounded-lg text-sm font-black tabular-nums outline-none ${inputSurface}`}
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] font-bold mb-1 text-rose-400">
+                            Sem Sucesso
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            value={draft.failed}
+                            onChange={e =>
+                              handleCompanyFieldChange(carrier.key, 'failed', e.target.value)
+                            }
+                            placeholder="0"
+                            className={`w-full min-h-[38px] px-2.5 py-1 rounded-lg text-sm font-black tabular-nums outline-none ${inputSurface}`}
+                          />
+                        </div>
+
+                        <div>
+                          <label className="block text-[10px] font-bold mb-1 text-sky-400">
+                            Transferidos
+                          </label>
+                          <input
+                            type="text"
+                            inputMode="numeric"
+                            value={draft.transferredOut}
+                            onChange={e =>
+                              handleCompanyFieldChange(carrier.key, 'transferredOut', e.target.value)
+                            }
+                            placeholder="0"
+                            className={`w-full min-h-[38px] px-2.5 py-1 rounded-lg text-sm font-black tabular-nums outline-none ${inputSurface}`}
+                          />
+                        </div>
+                      </div>
+
+                      {/* Desconto e observação do desconto por empresa */}
+                      <div className={`grid grid-cols-1 sm:grid-cols-[145px_1fr] gap-2 pt-2 border-t ${dividerBorder}`}>
+                        <div>
+                          <label className="block text-[10px] font-bold mb-1 text-rose-400">
+                            Desconto (R$)
+                          </label>
+                          <div className="relative">
+                            <span className={`absolute left-2.5 top-1/2 -translate-y-1/2 text-[11px] font-bold ${mutedText}`}>
+                              R$
+                            </span>
+                            <input
+                              type="text"
+                              inputMode="decimal"
+                              value={draft.discountAmount}
+                              onChange={e => handleCompanyDiscountChange(carrier.key, e.target.value)}
+                              placeholder="0,00"
+                              className={`w-full min-h-[38px] pl-8 pr-2.5 py-1 rounded-lg text-sm font-black tabular-nums outline-none ${inputSurface}`}
+                            />
+                          </div>
+                        </div>
+
+                        <div>
+                          <label className={`block text-[10px] font-bold mb-1 ${mutedText}`}>
+                            Obs. do Desconto ({carrier.shortLabel})
+                          </label>
+                          <input
+                            type="text"
+                            value={draft.discountNote}
+                            onChange={e => handleCompanyDiscountNoteChange(carrier.key, e.target.value)}
+                            placeholder="Ex: Perda de pacote, avaria..."
+                            className={`w-full min-h-[38px] px-2.5 py-1 rounded-lg text-xs outline-none ${inputSurface}`}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 pt-0.5">
+              <span className={`text-[11px] font-black uppercase tracking-wider ${mutedText}`}>
+                Total Geral do Dia
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
               <div>
                 <label className={`block text-[11px] font-bold mb-1 ${mutedText}`}>Carregados</label>
                 <input
@@ -1093,7 +1878,7 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
                   inputMode="numeric"
                   value={loadedStr}
                   onChange={e => handleLoadedChange(e.target.value)}
-                  placeholder="100"
+                  placeholder="101"
                   className={`w-full min-h-[44px] px-3 py-2 rounded-xl text-base font-black tabular-nums outline-none ${inputSurface}`}
                 />
               </div>
@@ -1105,7 +1890,7 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
                   inputMode="numeric"
                   value={deliveredStr}
                   onChange={e => handleDeliveredChange(e.target.value)}
-                  placeholder="90"
+                  placeholder="98"
                   className={`w-full min-h-[44px] px-3 py-2 rounded-xl text-base font-black tabular-nums outline-none ${inputSurface}`}
                 />
               </div>
@@ -1117,11 +1902,42 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
                   inputMode="numeric"
                   value={failedStr}
                   onChange={e => handleFailedChange(e.target.value)}
-                  placeholder="10"
+                  placeholder="0"
+                  className={`w-full min-h-[44px] px-3 py-2 rounded-xl text-base font-black tabular-nums outline-none ${inputSurface}`}
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold mb-1 text-sky-400">Transferidos</label>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  value={transferredOutStr}
+                  onChange={e => handleTransferredOutChange(e.target.value)}
+                  placeholder="0"
                   className={`w-full min-h-[44px] px-3 py-2 rounded-xl text-base font-black tabular-nums outline-none ${inputSurface}`}
                 />
               </div>
             </div>
+
+            {(formTransferredOut > 0 || transferredInCount > 0) && (
+              <div className={`rounded-xl px-3 py-2 border text-[11px] tabular-nums flex items-center gap-2 flex-wrap ${dividerBorder} ${mutedText}`}>
+                <ArrowRightLeft className="w-3.5 h-3.5 text-sky-400 shrink-0" />
+                {formTransferredOut > 0 && (
+                  <span>
+                    Carregados mantido em <strong className={isDark ? 'text-white' : 'text-slate-900'}>{formLoaded}</strong> ·{' '}
+                    <strong className="text-emerald-400">{formDelivered} entr.</strong> ·{' '}
+                    <strong className="text-rose-400">{formFailed} sem sucesso</strong> ·{' '}
+                    <strong className="text-sky-400">{formTransferredOut} transf.</strong>
+                  </span>
+                )}
+                {transferredInCount > 0 && (
+                  <span className="text-sky-400 font-semibold">
+                    +{transferredInCount} {transferredInCount === 1 ? 'pacote recebido' : 'pacotes recebidos'} por transferência
+                  </span>
+                )}
+              </div>
+            )}
 
             {formExtraDelivered > 0 && (
               <div className="rounded-xl p-2.5 border border-sky-500/35 text-xs text-sky-400 flex items-start gap-2">
@@ -1347,6 +2163,12 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
               <div className={`text-xs mt-0.5 tabular-nums ${mutedText}`}>
                 Base {fmtMoney(formBaseAmount)}
                 {formBonusAmount > 0 ? ` + Bônus ${fmtMoney(formBonusAmount)}` : ''}
+                {formDiscountAmount > 0 ? (
+                  <span className="text-rose-400 font-semibold">
+                    {' '}
+                    - Desc. {fmtMoney(formDiscountAmount)}
+                  </span>
+                ) : null}
               </div>
             </div>
             <div className="text-2xl font-black text-[#FF6A1A] tabular-nums">
@@ -1578,6 +2400,24 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
                                 {isPrevious ? ' · Dia anterior' : ''}
                                 {sameCompany ? ' · Mesma empresa' : ''}
                               </div>
+                              {cand.companyStats && (
+                                (() => {
+                                  const failedByCo = FLEX_CARRIERS.filter(
+                                    c => (Number(cand.companyStats?.[c.key]?.failed) || 0) > 0
+                                  ).map(
+                                    c =>
+                                      `${c.shortLabel}: ${Math.floor(
+                                        Number(cand.companyStats?.[c.key]?.failed) || 0
+                                      )}`
+                                  );
+                                  if (failedByCo.length === 0) return null;
+                                  return (
+                                    <div className="text-[10px] font-bold text-rose-400/90 tabular-nums mt-0.5">
+                                      Sem sucesso por empresa: {failedByCo.join(' · ')}
+                                    </div>
+                                  );
+                                })()
+                              )}
                             </div>
 
                             {maxSelectable > 0 && qty < maxSelectable && (
@@ -1640,7 +2480,8 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
                       const q = Number(transferAllocations[cand.id]) || 0;
                       if (q <= 0) return null;
                       const nextSrcFailed = Math.max(0, cand.failedPackages - q);
-                      const nextSrcLoaded = Math.max(cand.deliveredPackages, cand.loadedPackages - q);
+                      const prevTransferredOut = Math.max(0, Number(cand.transferredOutPackages) || 0);
+                      const nextTransferredOut = prevTransferredOut + q;
                       return (
                         <div key={cand.id} className={`flex items-center gap-1.5 flex-wrap tabular-nums ${mutedText}`}>
                           <strong className={isDark ? 'text-slate-200' : 'text-slate-800'}>
@@ -1649,9 +2490,10 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
                           <span>Sem Sucesso {cand.failedPackages}</span>
                           <ArrowRight className="w-3 h-3 text-[#FF6A1A]" />
                           <strong className="text-emerald-400">{nextSrcFailed}</strong>
-                          <span>· Carregados {cand.loadedPackages}</span>
+                          <span>· Transferidos {prevTransferredOut}</span>
                           <ArrowRight className="w-3 h-3 text-[#FF6A1A]" />
-                          <strong>{nextSrcLoaded}</strong>
+                          <strong className="text-sky-400">{nextTransferredOut}</strong>
+                          <span>· Carregados {cand.loadedPackages} (mantido)</span>
                         </div>
                       );
                     })}
@@ -1660,11 +2502,10 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
                         {formatShortBr(pendingTransfer.targetPayload.date)}:
                       </strong>
                       <span>Carregados {pendingTransfer.targetPayload.loadedPackages}</span>
-                      <ArrowRight className="w-3 h-3 text-[#FF6A1A]" />
-                      <strong className={isDark ? 'text-white' : 'text-slate-900'}>
-                        {pendingTransfer.targetPayload.loadedPackages + totalAllocatedTransfer}
-                      </strong>
                       <span>· Entregues {pendingTransfer.targetPayload.deliveredPackages}</span>
+                      <span className="text-sky-400 font-bold">
+                        · +{totalAllocatedTransfer} {totalAllocatedTransfer === 1 ? 'recebido' : 'recebidos'}
+                      </span>
                     </div>
                   </div>
                 )}
@@ -1821,20 +2662,26 @@ const FlexReportModal: React.FC<FlexReportModalProps> = ({
     let loaded = 0;
     let delivered = 0;
     let failed = 0;
+    let transferredOut = 0;
+    let transferredIn = 0;
     let baseTotal = 0;
     let bonusTotal = 0;
+    let discountTotal = 0;
     let grandTotal = 0;
 
     for (const r of reportRoutes) {
       loaded += Number(r.loadedPackages) || 0;
       delivered += Number(r.deliveredPackages) || 0;
       failed += Number(r.failedPackages) || 0;
+      transferredOut += Number(r.transferredOutPackages) || 0;
+      transferredIn += Number(r.transferredInPackages) || 0;
       baseTotal += Number(r.baseAmount) || 0;
       bonusTotal += Number(r.bonusAmount) || 0;
+      discountTotal += Number(r.discountAmount) || 0;
       grandTotal += Number(r.totalAmount) || 0;
     }
 
-    const denom = loaded > 0 ? loaded : delivered + failed;
+    const denom = loaded > 0 ? loaded + transferredIn : delivered + failed + transferredOut;
     const successRate = denom > 0 ? (delivered / denom) * 100 : 0;
 
     return {
@@ -1842,8 +2689,11 @@ const FlexReportModal: React.FC<FlexReportModalProps> = ({
       loaded,
       delivered,
       failed,
+      transferredOut,
+      transferredIn,
       baseTotal,
       bonusTotal,
+      discountTotal,
       grandTotal,
       denom,
       successRate,
@@ -1887,8 +2737,12 @@ const FlexReportModal: React.FC<FlexReportModalProps> = ({
       '*RESUMO PARA PAGAMENTO:*',
       `✅ *Total de entregas feitas:* ${reportStats.delivered.toLocaleString('pt-BR')} pacotes`,
       `💰 *Total de ganhos acumulados:* ${fmtMoney(reportStats.grandTotal)}${
-        reportStats.bonusTotal > 0
-          ? ` (Base ${fmtMoney(reportStats.baseTotal)} + Bônus ${fmtMoney(reportStats.bonusTotal)})`
+        reportStats.bonusTotal > 0 || reportStats.discountTotal > 0
+          ? ` (Base ${fmtMoney(reportStats.baseTotal)}${
+              reportStats.bonusTotal > 0 ? ` + Bônus ${fmtMoney(reportStats.bonusTotal)}` : ''
+            }${
+              reportStats.discountTotal > 0 ? ` - Desc. ${fmtMoney(reportStats.discountTotal)}` : ''
+            })`
           : ''
       }`,
       `❌ *Total de pacotes não entregues:* ${reportStats.failed.toLocaleString('pt-BR')} pacotes`,
@@ -1906,13 +2760,18 @@ const FlexReportModal: React.FC<FlexReportModalProps> = ({
         const l = Number(r.loadedPackages) || 0;
         const d = Number(r.deliveredPackages) || 0;
         const f = Number(r.failedPackages) || 0;
-        const den = l > 0 ? l : d + f;
+        const trOut = Math.max(0, Number(r.transferredOutPackages) || 0);
+        const trIn = Math.max(0, Number(r.transferredInPackages) || 0);
+        const disc = Math.max(0, Number(r.discountAmount) || 0);
+        const den = l > 0 ? l + trIn : d + f + trOut;
         const pct = den > 0 ? (d / den) * 100 : 0;
+        const transfTxt = trOut > 0 ? `, ${trOut} transf.` : '';
         const bonusTxt = r.hasBonus && r.bonusAmount > 0 ? ` + Bônus ${fmtMoney(r.bonusAmount)}` : '';
+        const discTxt = disc > 0 ? ` - Desc. ${fmtMoney(disc)}` : '';
         lines.push(
-          `• ${formatDatePt(r.date)} · ${r.routeName}: ${d} entregues, ${f} não entr. (${pct.toFixed(
+          `• ${formatDatePt(r.date)} · ${r.routeName}: ${d} entregues, ${f} não entr.${transfTxt} (${pct.toFixed(
             1
-          )}%) — ${fmtMoney(r.totalAmount)}${bonusTxt}`
+          )}%) — ${fmtMoney(r.totalAmount)}${bonusTxt}${discTxt}`
         );
       }
     }
@@ -2017,11 +2876,12 @@ const FlexReportModal: React.FC<FlexReportModalProps> = ({
         const l = Number(r.loadedPackages) || 0;
         const d = Number(r.deliveredPackages) || 0;
         const f = Number(r.failedPackages) || 0;
+        const disc = Math.max(0, Number(r.discountAmount) || 0);
         const den = l > 0 ? l : d + f;
         const pct = den > 0 ? (d / den) * 100 : 0;
         return `<tr>
           <td>${escapeHtml(formatDatePt(r.date))}</td>
-          <td><strong>${escapeHtml(r.routeName)}</strong></td>
+          <td><strong>${escapeHtml(r.routeName)}</strong>${disc > 0 ? `<div style="font-size:10px;color:#e11d48;font-weight:700;">-${escapeHtml(fmtMoney(disc))} desc.</div>` : ''}</td>
           <td class="num">${l.toLocaleString('pt-BR')}</td>
           <td class="num ok">${d.toLocaleString('pt-BR')}</td>
           <td class="num fail">${f.toLocaleString('pt-BR')}</td>
@@ -2075,7 +2935,7 @@ const FlexReportModal: React.FC<FlexReportModalProps> = ({
   </div>
   <div class="grid">
     <div class="card"><div class="card-label">Entregas Feitas</div><div class="card-val ok">${reportStats.delivered.toLocaleString('pt-BR')}</div><div class="sub">${reportStats.loaded.toLocaleString('pt-BR')} carregados</div></div>
-    <div class="card"><div class="card-label">Ganhos Acumulados</div><div class="card-val total">${escapeHtml(fmtMoney(reportStats.grandTotal))}</div><div class="sub">Base ${escapeHtml(fmtMoney(reportStats.baseTotal))}${reportStats.bonusTotal > 0 ? ` + Bônus ${escapeHtml(fmtMoney(reportStats.bonusTotal))}` : ''}</div></div>
+    <div class="card"><div class="card-label">Ganhos Acumulados</div><div class="card-val total">${escapeHtml(fmtMoney(reportStats.grandTotal))}</div><div class="sub">Base ${escapeHtml(fmtMoney(reportStats.baseTotal))}${reportStats.bonusTotal > 0 ? ` + Bônus ${escapeHtml(fmtMoney(reportStats.bonusTotal))}` : ''}${reportStats.discountTotal > 0 ? ` - Desc. ${escapeHtml(fmtMoney(reportStats.discountTotal))}` : ''}</div></div>
     <div class="card"><div class="card-label">Não Entregues</div><div class="card-val fail">${reportStats.failed.toLocaleString('pt-BR')}</div><div class="sub">Sem sucesso</div></div>
     <div class="card"><div class="card-label">Taxa de Sucesso</div><div class="card-val">${reportStats.successRate.toFixed(1)}%</div><div class="sub">${reportStats.routeCount} rotas no período</div></div>
   </div>
@@ -2482,7 +3342,9 @@ const FlexReportModal: React.FC<FlexReportModalProps> = ({
                 {fmtMoney(reportStats.grandTotal)}
               </div>
               <div className={`text-[11px] tabular-nums truncate print-text-muted ${mutedText}`}>
-                {reportStats.bonusTotal > 0
+                {reportStats.discountTotal > 0
+                  ? `Desc. -${fmtMoney(reportStats.discountTotal)}`
+                  : reportStats.bonusTotal > 0
                   ? `Bônus ${fmtMoney(reportStats.bonusTotal)}`
                   : `${reportStats.routeCount} ${reportStats.routeCount === 1 ? 'rota' : 'rotas'}`}
               </div>
@@ -2536,7 +3398,10 @@ const FlexReportModal: React.FC<FlexReportModalProps> = ({
                     const l = Number(r.loadedPackages) || 0;
                     const d = Number(r.deliveredPackages) || 0;
                     const f = Number(r.failedPackages) || 0;
-                    const den = l > 0 ? l : d + f;
+                    const trOut = Math.max(0, Number(r.transferredOutPackages) || 0);
+                    const trIn = Math.max(0, Number(r.transferredInPackages) || 0);
+                    const disc = Math.max(0, Number(r.discountAmount) || 0);
+                    const den = l > 0 ? l + trIn : d + f + trOut;
                     const pct = den > 0 ? (d / den) * 100 : 0;
                     return (
                       <tr key={r.id} className={`border-b ${dividerBorder}`}>
@@ -2545,9 +3410,19 @@ const FlexReportModal: React.FC<FlexReportModalProps> = ({
                         </td>
                         <td className="py-2 px-2 font-bold">
                           <span>{r.routeName}</span>
+                          {trOut > 0 && (
+                            <span className="block text-[10px] font-semibold text-sky-400 tabular-nums">
+                              {trOut} transferidos
+                            </span>
+                          )}
                           {r.hasBonus && r.bonusAmount > 0 && (
                             <span className="block text-[10px] font-semibold text-amber-400 tabular-nums">
                               +{fmtMoney(r.bonusAmount)} bônus
+                            </span>
+                          )}
+                          {disc > 0 && (
+                            <span className="block text-[10px] font-semibold text-rose-400 tabular-nums">
+                              -{fmtMoney(disc)} desconto
                             </span>
                           )}
                         </td>
@@ -2705,8 +3580,11 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
     let loaded = 0;
     let delivered = 0;
     let failed = 0;
+    let transferredOut = 0;
+    let transferredIn = 0;
     let baseTotal = 0;
     let bonusTotal = 0;
+    let discountTotal = 0;
     let grandTotal = 0;
     let bonusRoutesCount = 0;
     let futurePendingTotal = 0;
@@ -2716,8 +3594,11 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
       loaded += Number(r.loadedPackages) || 0;
       delivered += Number(r.deliveredPackages) || 0;
       failed += Number(r.failedPackages) || 0;
+      transferredOut += Number(r.transferredOutPackages) || 0;
+      transferredIn += Number(r.transferredInPackages) || 0;
       baseTotal += Number(r.baseAmount) || 0;
       bonusTotal += Number(r.bonusAmount) || 0;
+      discountTotal += Math.max(0, Number(r.discountAmount) || 0);
       grandTotal += Number(r.totalAmount) || 0;
       if (r.hasBonus && (Number(r.bonusAmount) || 0) > 0) bonusRoutesCount += 1;
 
@@ -2732,7 +3613,7 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
       }
     }
 
-    const denominator = loaded > 0 ? loaded : delivered + failed;
+    const denominator = loaded > 0 ? loaded + transferredIn : delivered + failed + transferredOut;
     const deliveryRatePct = denominator > 0 ? (delivered / denominator) * 100 : 0;
     const avgRatePerDelivered = delivered > 0 ? baseTotal / delivered : 0;
     const avgTotalPerDelivered = delivered > 0 ? grandTotal / delivered : 0;
@@ -2742,8 +3623,11 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
       loaded,
       delivered,
       failed,
+      transferredOut,
+      transferredIn,
       baseTotal,
       bonusTotal,
+      discountTotal,
       grandTotal,
       bonusRoutesCount,
       futurePendingTotal,
@@ -2895,6 +3779,11 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
             <div className={`text-xs mt-0.5 tabular-nums ${mutedText}`}>
               {(100 - summary.deliveryRatePct).toFixed(1)}% de insucesso{summary.loaded === 0 ? '' : ' no carregamento'}
             </div>
+            {summary.transferredOut > 0 && (
+              <div className="text-[11px] font-bold text-sky-400 tabular-nums mt-0.5">
+                Transferidos: {summary.transferredOut.toLocaleString('pt-BR')} pct
+              </div>
+            )}
           </div>
         </div>
 
@@ -2910,6 +3799,12 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
             <div className={`text-xs mt-0.5 tabular-nums truncate ${mutedText}`}>
               Base {fmtMoney(summary.baseTotal)}
               {summary.bonusTotal > 0 ? ` · Bônus ${fmtMoney(summary.bonusTotal)}` : ''}
+              {summary.discountTotal > 0 ? (
+                <span className="text-rose-400 font-semibold">
+                  {' '}
+                  · Desc. -{fmtMoney(summary.discountTotal)}
+                </span>
+              ) : null}
             </div>
             {summary.futurePendingTotal > 0 && (
               <div className="text-[11px] font-bold text-sky-400 tabular-nums mt-0.5 truncate">
@@ -3022,8 +3917,15 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
             const loaded = Number(item.loadedPackages) || 0;
             const delivered = Number(item.deliveredPackages) || 0;
             const failed = Number(item.failedPackages) || 0;
-            const denom = loaded > 0 ? loaded : delivered + failed;
+            const transferredOut = Math.max(0, Number(item.transferredOutPackages) || 0);
+            const transferredIn = Math.max(0, Number(item.transferredInPackages) || 0);
+            const routeDiscount = Math.max(0, Number(item.discountAmount) || 0);
+            const companyStatsNorm = normalizeCompanyStatsMap(item);
+            const showCompanyBreakdown = hasAnyCompanyStats(item);
+            const hasTransferCounts = transferredOut > 0 || transferredIn > 0;
+            const denom = loaded > 0 ? loaded + transferredIn : delivered + failed + transferredOut;
             const pct = denom > 0 ? (delivered / denom) * 100 : 0;
+            const transferredPct = denom > 0 && transferredOut > 0 ? (transferredOut / denom) * 100 : 0;
             const isConfirmingDelete = confirmDeleteId === item.id;
             const dateMeta = getFlexDateMeta(item.date);
             const isTodayRoute = item.date === todayYmd;
@@ -3191,16 +4093,110 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
                     <div className={`text-[11px] tabular-nums ${mutedText}`}>
                       {delivered} × {fmtMoney(item.ratePerPackage)}
                     </div>
+                    {routeDiscount > 0 && (
+                      <div className="text-[11px] font-semibold text-rose-400 tabular-nums whitespace-nowrap">
+                        - {fmtMoney(routeDiscount)} desc.
+                      </div>
+                    )}
                   </div>
                 </div>
 
+                {/* Resumo por Empresa (J&T Express, Anjun, IMilLe) */}
+                {showCompanyBreakdown && (
+                  <div className={`pt-3 border-t ${dividerBorder} flex flex-col gap-2`}>
+                    <div className={`text-[10px] font-bold uppercase tracking-wider ${mutedText}`}>
+                      Resumo por Empresa
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      {FLEX_CARRIERS.map(carrier => {
+                        const st = companyStatsNorm[carrier.key];
+                        const hasActivity =
+                          st.loaded > 0 ||
+                          st.delivered > 0 ||
+                          st.failed > 0 ||
+                          st.transferredOut > 0 ||
+                          st.transferredIn > 0 ||
+                          st.discountAmount > 0 ||
+                          Boolean(st.discountNote);
+                        const hasDetail =
+                          st.delivered > 0 ||
+                          st.failed > 0 ||
+                          st.transferredOut > 0 ||
+                          st.transferredIn > 0 ||
+                          st.discountAmount > 0 ||
+                          Boolean(st.discountNote);
+                        return (
+                          <div
+                            key={carrier.key}
+                            className={`rounded-xl px-2.5 py-2 border flex flex-col gap-1.5 min-w-0 ${
+                              hasActivity ? carrier.accentBorder : `${dividerBorder} opacity-50`
+                            }`}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <FlexCarrierLogo company={carrier.key} size="sm" />
+                              <div className="min-w-0 flex-1 flex items-center justify-between gap-1">
+                                <span className={`text-[11px] font-extrabold truncate ${hasActivity ? carrier.accentText : mutedText}`}>
+                                  {carrier.shortLabel}
+                                </span>
+                                <span className={`text-xs font-black tabular-nums shrink-0 ${hasActivity ? (isDark ? 'text-white' : 'text-slate-900') : mutedText}`}>
+                                  {st.loaded.toLocaleString('pt-BR')} carreg.
+                                </span>
+                              </div>
+                            </div>
+
+                            {hasDetail && (
+                              <div className={`flex flex-col gap-0.5 pl-9 ${mutedText}`}>
+                                {(st.delivered > 0 || st.failed > 0 || st.transferredOut > 0 || st.transferredIn > 0) && (
+                                  <div className="flex items-center flex-wrap gap-x-2.5 gap-y-0.5 text-[10px] font-bold tabular-nums">
+                                    <span className="text-emerald-400">
+                                      Entr: {st.delivered.toLocaleString('pt-BR')}
+                                    </span>
+                                    <span className={st.failed > 0 ? 'text-rose-400' : mutedText}>
+                                      S/ Suc: {st.failed.toLocaleString('pt-BR')}
+                                    </span>
+                                    {st.transferredOut > 0 && (
+                                      <span className="text-sky-400">
+                                        Transf: {st.transferredOut.toLocaleString('pt-BR')}
+                                      </span>
+                                    )}
+                                    {st.transferredIn > 0 && (
+                                      <span className="text-sky-400">
+                                        +{st.transferredIn.toLocaleString('pt-BR')} rec.
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
+                                {(st.discountAmount > 0 || st.discountNote) && (
+                                  <div className="text-[10px] font-semibold text-rose-400 tabular-nums break-words">
+                                    {st.discountAmount > 0 ? `Desc: -${fmtMoney(st.discountAmount)}` : 'Obs. desc.'}
+                                    {st.discountNote ? ` · ${st.discountNote}` : ''}
+                                  </div>
+                                )}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 {/* Package Counts Row */}
-                <div className={`grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-3 border-t ${dividerBorder}`}>
+                <div
+                  className={`grid grid-cols-2 ${
+                    hasTransferCounts ? 'sm:grid-cols-5' : 'sm:grid-cols-4'
+                  } gap-2.5 pt-3 border-t ${dividerBorder}`}
+                >
                   <div>
                     <div className={`text-[11px] font-semibold ${mutedText}`}>Carregados</div>
                     <div className="text-sm sm:text-base font-black tabular-nums mt-0.5">
                       {loaded.toLocaleString('pt-BR')} pct
                     </div>
+                    {transferredIn > 0 && (
+                      <div className="text-[10px] font-bold text-sky-400 tabular-nums">
+                        +{transferredIn.toLocaleString('pt-BR')} recebidos
+                      </div>
+                    )}
                   </div>
 
                   <div>
@@ -3209,9 +4205,9 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
                       {delivered.toLocaleString('pt-BR')} pct{' '}
                       <span className={`text-xs font-semibold ${mutedText}`}>({pct.toFixed(0)}%)</span>
                     </div>
-                    {loaded > 0 && delivered > loaded && (
+                    {loaded > 0 && delivered > loaded + transferredIn && (
                       <div className="text-[10px] font-bold text-sky-400 tabular-nums">
-                        +{delivered - loaded} a mais
+                        +{delivered - loaded - transferredIn} a mais
                       </div>
                     )}
                   </div>
@@ -3227,7 +4223,23 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
                     </div>
                   </div>
 
-                  <div>
+                  {hasTransferCounts && (
+                    <div>
+                      <div className={`text-[11px] font-semibold ${mutedText}`}>Transferidos</div>
+                      <div className="text-sm sm:text-base font-black text-sky-400 tabular-nums mt-0.5">
+                        {transferredOut > 0
+                          ? `${transferredOut.toLocaleString('pt-BR')} pct`
+                          : `+${transferredIn.toLocaleString('pt-BR')} rec.`}
+                      </div>
+                      {transferredOut > 0 && transferredIn > 0 && (
+                        <div className="text-[10px] font-bold text-sky-400 tabular-nums">
+                          +{transferredIn.toLocaleString('pt-BR')} recebidos
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className={hasTransferCounts ? 'col-span-2 sm:col-span-1' : ''}>
                     <div className={`text-[11px] font-semibold ${mutedText}`}>Valor por Pacote</div>
                     <div className="text-sm sm:text-base font-black tabular-nums mt-0.5">
                       {fmtMoney(item.ratePerPackage)}
@@ -3238,11 +4250,19 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
                 {/* Progress bar + Actions */}
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                   <div className="flex-1 min-w-0">
-                    <div className={`h-1.5 w-full rounded-full overflow-hidden ${isDark ? 'bg-neutral-800' : 'bg-slate-200'}`}>
+                    <div className={`h-1.5 w-full rounded-full overflow-hidden flex ${isDark ? 'bg-neutral-800' : 'bg-slate-200'}`}>
                       <div
                         className="h-full bg-emerald-500 transition-all duration-300"
                         style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
                       />
+                      {transferredPct > 0 && (
+                        <div
+                          className="h-full bg-sky-400 transition-all duration-300"
+                          style={{
+                            width: `${Math.min(Math.max(0, 100 - Math.min(100, pct)), transferredPct)}%`,
+                          }}
+                        />
+                      )}
                     </div>
                     {item.notes && (
                       <p className={`text-xs mt-1.5 truncate ${mutedText}`}>{item.notes}</p>
