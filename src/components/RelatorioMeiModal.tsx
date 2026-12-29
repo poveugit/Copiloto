@@ -81,7 +81,7 @@ export function RelatorioMeiModal({
     });
 
     return (rawAppId?: string) => {
-      if (!rawAppId) return { id: 'outros', name: 'Outros / Particular', icon: '🛵' };
+      if (!rawAppId) return { id: 'flex', name: 'Entregas Flex', icon: '📦' };
       const lower = rawAppId.toLowerCase().trim();
 
       // Check in registered apps list
@@ -89,37 +89,17 @@ export function RelatorioMeiModal({
         return appLookup.get(lower)!;
       }
 
-      // Alias normalization for common motoboy delivery apps
-      if (lower === 'ifood' || lower.includes('ifood')) {
-        return { id: 'ifood', name: 'iFood', icon: '🛍️' };
+      if (lower === 'flex' || lower.includes('flex')) {
+        return { id: 'flex', name: 'Entregas Flex', icon: '📦' };
       }
-      if (lower === '99' || lower === '99moto' || lower.includes('99')) {
-        return { id: '99moto', name: '99 Moto', icon: '🛵' };
-      }
-      if (lower === 'lalamove' || lower.includes('lala')) {
-        return { id: 'lalamove', name: 'Lalamove', icon: '📦' };
-      }
-      if (lower === 'ze' || lower === 'ze_delivery' || lower.includes('ze')) {
-        return { id: 'ze_delivery', name: 'Zé Delivery', icon: '🍺' };
-      }
-      if (lower === 'rappi') {
-        return { id: 'rappi', name: 'Rappi', icon: '🍔' };
-      }
-      if (lower === 'keeta') {
-        return { id: 'keeta', name: 'Keeta', icon: '🛵' };
-      }
-      if (lower === 'particular' || lower === 'direto' || lower === 'fixo') {
-        return { id: 'particular', name: 'Particular / Fixo', icon: '💼' };
-      }
-      if (lower === 'uber') {
-        // If legacy data has 'uber', map it to 99 Moto (delivery motoboys don't use Uber car)
-        return { id: '99moto', name: '99 Moto', icon: '🛵' };
+      if (lower === 'ajuste') {
+        return { id: 'ajuste', name: 'Ajuste de Saldo', icon: '⚖️' };
       }
 
-      // Pretty format custom app id if not matched
+      // Pretty format custom/route label if not matched
       const formatted = rawAppId.replace(/^app_\d+_?/, '').replace(/_/g, ' ');
       const capitalized = formatted.charAt(0).toUpperCase() + formatted.slice(1);
-      return { id: rawAppId, name: capitalized || 'Outros / Particular', icon: '🛵' };
+      return { id: rawAppId, name: capitalized || 'Entregas Flex', icon: '📦' };
     };
   }, [allApps]);
 
@@ -795,7 +775,7 @@ export function RelatorioMeiModal({
             </span>
           </div>
 
-          {/* Breakdown by App (Fixed to show authentic motoboy apps: iFood, 99 Moto, Lalamove, Zé Delivery, etc.) */}
+          {/* Breakdown by Origin (Entregas Flex) */}
           <div className="mb-5">
             <div className="flex items-center justify-between mb-2">
               <h4 className="text-xs font-black uppercase text-[#FF6A1A] print-brand-orange flex items-center gap-1.5">

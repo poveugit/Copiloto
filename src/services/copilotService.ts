@@ -84,7 +84,7 @@ export function evaluateShiftWorthiness(
     badgeColor: '#F59E0B',
     title: 'Movimento mais calmo neste horário.',
     summary: `Faturamento médio atual de R$ ${revPerHour.toFixed(2)}/h, abaixo dos seus melhores dias (R$ ${histRevPerHour.toFixed(2)}/h).`,
-    recommendation: 'Sugestão: Alterne entre iFood, Uber e 99 ou posicione-se próximo a polos gastronômicos antes do pico.',
+    recommendation: 'Sugestão: Agrupe suas entregas Flex por região para reduzir o KM rodado e aumentar o lucro líquido por pacote.',
     projectedExtra: `Consumo estimado em +2h: ~R$ ${Math.round(2 * 15 * (5.8 / 35))}`,
   };
 }

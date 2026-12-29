@@ -6,6 +6,36 @@ const SUPABASE_URL = rawSupabaseUrl.trim().replace(/\/rest\/v1\/?$/i, '').replac
 const SUPABASE_ANON_KEY: string =
   (import.meta as any).env?.VITE_SUPABASE_ANON_KEY || 'sb_publishable_N0KQf8yXmErYWfMSbbKg3A_fx-2z-32';
 
+export type FinancialAccountType =
+  | 'carteira'
+  | 'banco'
+  | 'investimento'
+  | 'poupanca'
+  | 'outro';
+
+export interface FinancialAccount {
+  id: string;
+  name: string;
+  type: FinancialAccountType;
+  initialBalance: number;
+  icon?: string;
+  color?: 'emerald' | 'sky' | 'violet' | 'amber' | 'orange' | 'rose' | 'slate';
+  includeInTotal?: boolean;
+  isDefault?: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface AccountTransferEntry {
+  id: string;
+  date: string; // YYYY-MM-DD
+  fromAccountId: string;
+  toAccountId: string;
+  amount: number;
+  description?: string;
+  createdAt?: string;
+}
+
 export interface RideEntry {
   id: number;
   date: string;
@@ -14,6 +44,7 @@ export interface RideEntry {
   km: number;
   revenue: number;
   hours: number;
+  accountId?: string;
   isCancelled?: boolean;
 }
 
@@ -30,6 +61,7 @@ export interface ExpenseEntry {
   householdExpenseId?: string;
   isEverydayHousehold?: boolean;
   bikeExpenseId?: string;
+  accountId?: string;
   isCancelled?: boolean;
 }
 
@@ -110,6 +142,7 @@ export interface PackageRouteEntry {
   routeKm?: number;
   notes?: string;
   linkedEntryId?: number;
+  accountId?: string;
   isFuturePayment?: boolean; // true quando pagamento é futuro/quinzenal (entra apenas em Lançamentos Futuros)
   paymentDate?: string; // YYYY-MM-DD (data prevista de recebimento)
   linkedProjectedId?: string; // ID do item vinculado em projectedRevenues
@@ -864,6 +897,8 @@ export interface LocalRoomDatabaseState {
   projectedRevenues?: ProjectedRevenueItem[];
   packageRoutes?: PackageRouteEntry[];
   packageCompanyPresets?: string[];
+  accounts?: FinancialAccount[];
+  accountTransfers?: AccountTransferEntry[];
   customApps: AppDefinition[];
   customCategories: CategoryDefinition[];
   customIcons?: string[];
@@ -879,6 +914,8 @@ export interface LocalRoomDatabaseState {
   deletedHouseholdExpenseIds?: string[];
   deletedProjectedRevenueIds?: string[];
   deletedPackageRouteIds?: string[];
+  deletedAccountIds?: string[];
+  deletedAccountTransferIds?: string[];
   lastSyncedAt?: string;
 }
 
@@ -1274,6 +1311,12 @@ export async function runWorkManagerCloudSync(
     deletedHouseholdExpenseIds: effectiveDeletedHouseholdIds,
     deletedProjectedRevenueIds: effectiveDeletedProjectedIds,
     deletedPackageRouteIds: effectiveDeletedPackageRouteIds,
+    deletedAccountIds: Array.isArray(state.deletedAccountIds)
+      ? state.deletedAccountIds.map(String)
+      : [],
+    deletedAccountTransferIds: Array.isArray(state.deletedAccountTransferIds)
+      ? state.deletedAccountTransferIds.map(String)
+      : [],
     householdExpenses: effectiveHousehold,
     bikeExpenses: effectiveBike,
     projectedRevenues: effectiveProjectedRevenues,
@@ -1281,6 +1324,8 @@ export async function runWorkManagerCloudSync(
     packageCompanyPresets: Array.isArray(state.packageCompanyPresets)
       ? state.packageCompanyPresets.filter(Boolean)
       : undefined,
+    accounts: Array.isArray(state.accounts) ? state.accounts : [],
+    accountTransfers: Array.isArray(state.accountTransfers) ? state.accountTransfers : [],
     lastSyncedAt: isoNow,
   };
 
@@ -1407,6 +1452,14 @@ export async function runWorkManagerCloudSync(
         packageCompanyPresets: Array.isArray(state.packageCompanyPresets)
           ? state.packageCompanyPresets.filter(Boolean)
           : undefined,
+        accounts: Array.isArray(state.accounts) ? state.accounts : [],
+        accountTransfers: Array.isArray(state.accountTransfers) ? state.accountTransfers : [],
+        deletedAccountIds: Array.isArray(state.deletedAccountIds)
+          ? state.deletedAccountIds.map(String)
+          : [],
+        deletedAccountTransferIds: Array.isArray(state.deletedAccountTransferIds)
+          ? state.deletedAccountTransferIds.map(String)
+          : [],
         cloudSnapshot,
         ...(pilotProfileObj ? { pilotProfile: pilotProfileObj } : {}),
       };
@@ -1846,6 +1899,31 @@ function combineSnapshotsList(
     ? rawBestBike.filter(b => b && !delBike.has(String(b.id)))
     : undefined;
 
+  const delAccounts = collectDeletedConfigIds(
+    s => s.deletedAccountIds,
+    s => s.accounts
+  );
+  const delAccountTransfers = collectDeletedConfigIds(
+    s => s.deletedAccountTransferIds,
+    s => s.accountTransfers
+  );
+  const accountMap = new Map<string, FinancialAccount>();
+  for (const s of sorted) {
+    for (const acc of s.accounts || []) {
+      if (acc && acc.id && !delAccounts.has(String(acc.id)) && !accountMap.has(String(acc.id))) {
+        accountMap.set(String(acc.id), acc);
+      }
+    }
+  }
+  const transferMap = new Map<string, AccountTransferEntry>();
+  for (const s of sorted) {
+    for (const t of s.accountTransfers || []) {
+      if (t && t.id && !delAccountTransfers.has(String(t.id)) && !transferMap.has(String(t.id))) {
+        transferMap.set(String(t.id), t);
+      }
+    }
+  }
+
   return {
     ...best,
     entries: Array.from(combinedEntries.values()),
@@ -1857,6 +1935,8 @@ function combineSnapshotsList(
     packageCompanyPresets:
       sorted.find(s => Array.isArray(s.packageCompanyPresets) && s.packageCompanyPresets.length > 0)
         ?.packageCompanyPresets || best.packageCompanyPresets,
+    accounts: Array.from(accountMap.values()),
+    accountTransfers: Array.from(transferMap.values()),
     customCategories: Array.from(catCombinedMap.values()),
     customIcons: combinedCustomIcons,
     deletedCategoryIds: Array.from(delCategories),
@@ -1866,6 +1946,8 @@ function combineSnapshotsList(
     deletedHouseholdExpenseIds: Array.from(delHousehold),
     deletedProjectedRevenueIds: Array.from(delProjected),
     deletedPackageRouteIds: Array.from(delPackageRoutes),
+    deletedAccountIds: Array.from(delAccounts),
+    deletedAccountTransferIds: Array.from(delAccountTransfers),
   };
 }
 
@@ -2217,6 +2299,30 @@ export async function fetchRemoteCloudData(
             : Array.isArray(m.packageCompanyPresets)
             ? m.packageCompanyPresets.filter((item: unknown) => typeof item === 'string' && item.trim().length > 0)
             : undefined,
+          accounts: (() => {
+            const delAcc = new Set<string>([
+              ...(Array.isArray(snap.deletedAccountIds) ? snap.deletedAccountIds.map(String) : []),
+              ...(Array.isArray(m.deletedAccountIds) ? m.deletedAccountIds.map(String) : []),
+            ]);
+            const raw = Array.isArray(snap.accounts)
+              ? snap.accounts
+              : Array.isArray(m.accounts)
+              ? m.accounts
+              : [];
+            return raw.filter((a: FinancialAccount) => a && a.id && !delAcc.has(String(a.id)));
+          })(),
+          accountTransfers: (() => {
+            const delTr = new Set<string>([
+              ...(Array.isArray(snap.deletedAccountTransferIds) ? snap.deletedAccountTransferIds.map(String) : []),
+              ...(Array.isArray(m.deletedAccountTransferIds) ? m.deletedAccountTransferIds.map(String) : []),
+            ]);
+            const raw = Array.isArray(snap.accountTransfers)
+              ? snap.accountTransfers
+              : Array.isArray(m.accountTransfers)
+              ? m.accountTransfers
+              : [];
+            return raw.filter((t: AccountTransferEntry) => t && t.id && !delTr.has(String(t.id)));
+          })(),
           customApps: Array.isArray(settings?.custom_apps)
             ? settings.custom_apps
             : Array.isArray(snap.customApps)
@@ -2240,6 +2346,18 @@ export async function fetchRemoteCloudData(
           deletedHouseholdExpenseIds: Array.from(deletedHouseholdExpenseSet),
           deletedProjectedRevenueIds: Array.from(deletedProjectedRevenueSet),
           deletedPackageRouteIds: Array.from(deletedPackageRouteSet),
+          deletedAccountIds: Array.from(
+            new Set<string>([
+              ...(Array.isArray(snap.deletedAccountIds) ? snap.deletedAccountIds.map(String) : []),
+              ...(Array.isArray(m.deletedAccountIds) ? m.deletedAccountIds.map(String) : []),
+            ])
+          ),
+          deletedAccountTransferIds: Array.from(
+            new Set<string>([
+              ...(Array.isArray(snap.deletedAccountTransferIds) ? snap.deletedAccountTransferIds.map(String) : []),
+              ...(Array.isArray(m.deletedAccountTransferIds) ? m.deletedAccountTransferIds.map(String) : []),
+            ])
+          ),
           lastSyncedAt: snap.lastSyncedAt || settings?.updated_at,
         });
       }
@@ -2408,6 +2526,29 @@ export async function uploadLocalDataToCloud(
     (a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)
   );
 
+  const deletedAccountIds = Array.from(
+    new Set<string>([
+      ...(localState.deletedAccountIds || []).map(String),
+      ...(remote?.deletedAccountIds || []).map(String),
+    ])
+  );
+  const delAccountSet = new Set(deletedAccountIds);
+  const accUploadMap = new Map<string, FinancialAccount>();
+  for (const a of [...(remote?.accounts || []), ...(localState.accounts || [])]) {
+    if (a && a.id && !delAccountSet.has(String(a.id))) accUploadMap.set(String(a.id), a);
+  }
+  const deletedAccountTransferIds = Array.from(
+    new Set<string>([
+      ...(localState.deletedAccountTransferIds || []).map(String),
+      ...(remote?.deletedAccountTransferIds || []).map(String),
+    ])
+  );
+  const delAccTransferSet = new Set(deletedAccountTransferIds);
+  const accTransferUploadMap = new Map<string, AccountTransferEntry>();
+  for (const t of [...(remote?.accountTransfers || []), ...(localState.accountTransfers || [])]) {
+    if (t && t.id && !delAccTransferSet.has(String(t.id))) accTransferUploadMap.set(String(t.id), t);
+  }
+
   // Local maintenance items and local fuelConfig / goals take priority when sending to cloud
   const stateToPushRaw: LocalRoomDatabaseState = {
     ...localState,
@@ -2421,6 +2562,8 @@ export async function uploadLocalDataToCloud(
       Array.isArray(localState.packageCompanyPresets) && localState.packageCompanyPresets.length > 0
         ? localState.packageCompanyPresets
         : remote?.packageCompanyPresets,
+    accounts: Array.from(accUploadMap.values()),
+    accountTransfers: Array.from(accTransferUploadMap.values()),
     customCategories: mergedUploadCats,
     customIcons: mergedUploadIcons,
     deletedCategoryIds,
@@ -2430,6 +2573,8 @@ export async function uploadLocalDataToCloud(
     deletedHouseholdExpenseIds,
     deletedProjectedRevenueIds,
     deletedPackageRouteIds,
+    deletedAccountIds,
+    deletedAccountTransferIds,
     lastSyncedAt: isoNow,
   };
   const stateToPush = reconcileFlexPackageRoutesToProjected(stateToPushRaw).state;
@@ -2750,6 +2895,29 @@ export async function downloadCloudDataToLocal(
     (a, b) => b.date.localeCompare(a.date) || b.createdAt.localeCompare(a.createdAt)
   );
 
+  const dlDeletedAccountIds = Array.from(
+    new Set<string>([
+      ...(localState.deletedAccountIds || []).map(String),
+      ...(remote.deletedAccountIds || []).map(String),
+    ])
+  );
+  const dlDelAccSet = new Set(dlDeletedAccountIds);
+  const dlAccMap = new Map<string, FinancialAccount>();
+  for (const a of [...(localState.accounts || []), ...(remote.accounts || [])]) {
+    if (a && a.id && !dlDelAccSet.has(String(a.id))) dlAccMap.set(String(a.id), a);
+  }
+  const dlDeletedAccountTransferIds = Array.from(
+    new Set<string>([
+      ...(localState.deletedAccountTransferIds || []).map(String),
+      ...(remote.deletedAccountTransferIds || []).map(String),
+    ])
+  );
+  const dlDelTrSet = new Set(dlDeletedAccountTransferIds);
+  const dlTrMap = new Map<string, AccountTransferEntry>();
+  for (const t of [...(localState.accountTransfers || []), ...(remote.accountTransfers || [])]) {
+    if (t && t.id && !dlDelTrSet.has(String(t.id))) dlTrMap.set(String(t.id), t);
+  }
+
   const mergedState: LocalRoomDatabaseState = {
     ...localState,
     entries: mergedEntries,
@@ -2762,6 +2930,8 @@ export async function downloadCloudDataToLocal(
       Array.isArray(remote.packageCompanyPresets) && remote.packageCompanyPresets.length > 0
         ? remote.packageCompanyPresets
         : localState.packageCompanyPresets,
+    accounts: Array.from(dlAccMap.values()),
+    accountTransfers: Array.from(dlTrMap.values()),
     maintenanceItems: mergedMaintItems,
     dailyGoal: Number(remote.dailyGoal ?? localState.dailyGoal ?? 0),
     weeklyGoal: Number(remote.weeklyGoal ?? localState.weeklyGoal ?? 0),
@@ -2794,6 +2964,8 @@ export async function downloadCloudDataToLocal(
     deletedHouseholdExpenseIds,
     deletedProjectedRevenueIds,
     deletedPackageRouteIds,
+    deletedAccountIds: dlDeletedAccountIds,
+    deletedAccountTransferIds: dlDeletedAccountTransferIds,
     lastSyncedAt: isoNow,
   };
   const reconciledDownload = reconcileFlexPackageRoutesToProjected(mergedState);
@@ -3002,6 +3174,21 @@ export async function restoreCloudDataToLocal(
     new Set([...(remote.customIcons || []), ...(localState.customIcons || [])].filter(Boolean))
   );
 
+  const restDeletedAccountIds = Array.from(
+    new Set<string>((remote.deletedAccountIds || []).map(String))
+  );
+  const restDelAccSet = new Set(restDeletedAccountIds);
+  const restAccounts = (Array.isArray(remote.accounts) ? remote.accounts : localState.accounts || []).filter(
+    a => a && a.id && !restDelAccSet.has(String(a.id))
+  );
+  const restDeletedAccountTransferIds = Array.from(
+    new Set<string>((remote.deletedAccountTransferIds || []).map(String))
+  );
+  const restDelTrSet = new Set(restDeletedAccountTransferIds);
+  const restTransfers = (
+    Array.isArray(remote.accountTransfers) ? remote.accountTransfers : localState.accountTransfers || []
+  ).filter(t => t && t.id && !restDelTrSet.has(String(t.id)));
+
   const restoredState: LocalRoomDatabaseState = {
     ...localState,
     entries: restoredEntries,
@@ -3014,6 +3201,8 @@ export async function restoreCloudDataToLocal(
       Array.isArray(remote.packageCompanyPresets) && remote.packageCompanyPresets.length > 0
         ? remote.packageCompanyPresets
         : localState.packageCompanyPresets,
+    accounts: restAccounts,
+    accountTransfers: restTransfers,
     maintenanceItems: restoredMaintItems,
     dailyGoal: Number(remote.dailyGoal ?? localState.dailyGoal ?? 0),
     weeklyGoal: Number(remote.weeklyGoal ?? localState.weeklyGoal ?? 0),
@@ -3047,6 +3236,8 @@ export async function restoreCloudDataToLocal(
     deletedHouseholdExpenseIds,
     deletedProjectedRevenueIds,
     deletedPackageRouteIds,
+    deletedAccountIds: restDeletedAccountIds,
+    deletedAccountTransferIds: restDeletedAccountTransferIds,
     lastSyncedAt: isoNow,
   };
   const finalRestoredState = reconcileFlexPackageRoutesToProjected(restoredState).state;
@@ -3166,6 +3357,12 @@ export function importCloudBackupCode(
         Array.isArray(incoming.packageCompanyPresets) && incoming.packageCompanyPresets.length > 0
           ? incoming.packageCompanyPresets
           : currentState.packageCompanyPresets,
+      accounts: Array.isArray(incoming.accounts)
+        ? incoming.accounts
+        : currentState.accounts || [],
+      accountTransfers: Array.isArray(incoming.accountTransfers)
+        ? incoming.accountTransfers
+        : currentState.accountTransfers || [],
       fuelConfig: incoming.fuelConfig || currentState.fuelConfig,
       maintenanceItems:
         Array.isArray(incoming.maintenanceItems) && incoming.maintenanceItems.length > 0

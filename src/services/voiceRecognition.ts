@@ -2,8 +2,8 @@
  * Service for Voice Recognition (Web Speech API)
  * Allows motoboys to speak delivery earnings or expenses hands-free.
  * Example phrases:
- *  - "Ganho 25 reais no iFood 8 km"
- *  - "Corrida Uber 18 e 50 5 km"
+ *  - "Ganho 180 reais no Flex 65 km"
+ *  - "Rota J&T 150 e 50 40 km"
  *  - "Gasto 40 reais de gasolina"
  *  - "Almoço 22 reais"
  *  - "Troca de óleo 45 reais"
@@ -113,14 +113,7 @@ export function parseVoiceInput(text: string): ParsedVoiceEntry {
   // 4. Extract App / Category Name
   let appOrCategoryName = '';
   if (mode === 'ganho') {
-    if (clean.includes('ifood') || clean.includes('i food')) appOrCategoryName = 'iFood';
-    else if (clean.includes('99') || clean.includes('noventa e nove')) appOrCategoryName = '99 Moto';
-    else if (clean.includes('lalamove') || clean.includes('lala')) appOrCategoryName = 'Lalamove';
-    else if (clean.includes('ze delivery') || clean.includes('zé delivery') || clean.includes('ze')) appOrCategoryName = 'Zé Delivery';
-    else if (clean.includes('rappi')) appOrCategoryName = 'Rappi';
-    else if (clean.includes('keeta')) appOrCategoryName = 'Keeta';
-    else if (clean.includes('particular') || clean.includes('direto') || clean.includes('fixo')) appOrCategoryName = 'Particular / Fixo';
-    else if (clean.includes('pizzaria') || clean.includes('restaurante')) appOrCategoryName = 'Restaurante';
+    appOrCategoryName = 'Entregas Flex';
   } else {
     if (clean.includes('gasolina') || clean.includes('combustivel') || clean.includes('posto')) appOrCategoryName = 'Combustível';
     else if (clean.includes('almoço') || clean.includes('almoco') || clean.includes('marmita')) appOrCategoryName = 'Alimentação';

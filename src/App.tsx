@@ -106,6 +106,8 @@ import {
   DEFAULT_HOUSEHOLD_EXPENSES,
   ProjectedRevenueItem,
   PackageRouteEntry,
+  FinancialAccount,
+  AccountTransferEntry,
   computeProjectedRevenueBalance,
   computeProjectedNetSummary,
   shiftProjectedYmdDays,
@@ -157,6 +159,15 @@ import { PacotesScreen, PackageRouteModal } from './components/PacotesScreen';
 import { QuickCalculatorModal } from './components/QuickCalculatorModal';
 import { AdjustBalanceModal } from './components/AdjustBalanceModal';
 import {
+  AccountsSettingsSection,
+  AccountBalanceStrip,
+  AccountTransferModal,
+  AccountPickerField,
+  computeAccountBalances,
+  getDefaultAccountId,
+  ACCOUNT_TYPE_META,
+} from './components/AccountsManagerSection';
+import {
   getNotificationPermission,
   initNativeNotifications,
   isNativePlatform,
@@ -181,14 +192,7 @@ import {
 } from './services/gpsOdometerService';
 
 const BASE_APPS: AppDefinition[] = [
-  { id: 'ifood', name: 'iFood', icon: '🛍️' },
-  { id: '99moto', name: '99 Moto', icon: '🛵' },
-  { id: 'lalamove', name: 'Lalamove', icon: '📦' },
-  { id: 'ze_delivery', name: 'Zé Delivery', icon: '🍺' },
-  { id: 'rappi', name: 'Rappi', icon: '🍔' },
-  { id: 'keeta', name: 'Keeta', icon: '🛵' },
-  { id: 'particular', name: 'Particular / Fixo', icon: '💼' },
-  { id: 'ajuste', name: 'Ajuste de Saldo', icon: '⚖️' },
+  { id: 'flex', name: 'Entregas Flex', icon: '📦' },
 ];
 
 const BASE_EXPENSE_CATEGORIES: CategoryDefinition[] = [
@@ -202,24 +206,10 @@ const BASE_EXPENSE_CATEGORIES: CategoryDefinition[] = [
   { id: 'ajuste', name: 'Ajuste de Saldo' },
 ];
 
-const BASE_SHIFTS: ShiftDefinition[] = [
-  { id: 'almoco', name: 'Almoço (11h-15h)' },
-  { id: 'jantar', name: 'Jantar (18h-23h)' },
-  { id: 'madrugada', name: 'Madrugada (23h-06h)' },
-  { id: 'manha', name: 'Manhã (06h-11h)' },
-  { id: 'tarde', name: 'Tarde (15h-18h)' },
-  { id: 'ajuste', name: 'Ajuste Automático' },
-];
+const BASE_SHIFTS: ShiftDefinition[] = [];
 
 const DEFAULT_PROJECTED_CHANNELS = [
-  { id: 'Particular', name: 'Particular', icon: '🛵' },
-  { id: 'iFood', name: 'iFood', icon: '🔴' },
-  { id: '99Moto', name: '99Moto', icon: '🟡' },
-  { id: 'Uber Flash', name: 'Uber Flash', icon: '⚫' },
-  { id: 'Rappi', name: 'Rappi', icon: '🟠' },
-  { id: 'Frete', name: 'Frete', icon: '📦' },
-  { id: 'Fixo', name: 'Fixo Semanal', icon: '💼' },
-  { id: 'Outro', name: 'Outro', icon: '✨' },
+  { id: 'Entregas Flex', name: 'Entregas Flex', icon: '📦' },
 ] as const;
 
 interface FreeNumberInputProps
@@ -414,6 +404,8 @@ function createCleanDatabaseState(bikeModelName?: string): LocalRoomDatabaseStat
     projectedRevenues: [],
     packageRoutes: [],
     packageCompanyPresets: [...DEFAULT_PACKAGE_COMPANY_PRESETS],
+    accounts: [],
+    accountTransfers: [],
     customApps: [],
     customCategories: [],
     customIcons: [],
@@ -429,6 +421,8 @@ function createCleanDatabaseState(bikeModelName?: string): LocalRoomDatabaseStat
     deletedHouseholdExpenseIds: [],
     deletedProjectedRevenueIds: [],
     deletedPackageRouteIds: [],
+    deletedAccountIds: [],
+    deletedAccountTransferIds: [],
   };
 }
 
@@ -544,8 +538,6 @@ function loadDatabaseForUser(user: UserProfile | null): LocalRoomDatabaseState {
         ? parsed.entries
             .filter((e: any) => !isLegacyDemoEntry(e))
             .map((e: any) => {
-              if (e.app === 'uber' || e.app === '99') return { ...e, app: '99moto' };
-              if (e.app === 'ze') return { ...e, app: 'ze_delivery' };
               return e;
             })
         : [];
@@ -584,6 +576,8 @@ function loadDatabaseForUser(user: UserProfile | null): LocalRoomDatabaseState {
                 .map((item: unknown) => (typeof item === 'string' ? item.trim() : ''))
                 .filter(Boolean)
             : [...DEFAULT_PACKAGE_COMPANY_PRESETS],
+        accounts: Array.isArray(parsed.accounts) ? parsed.accounts : [],
+        accountTransfers: Array.isArray(parsed.accountTransfers) ? parsed.accountTransfers : [],
         customApps: Array.isArray(parsed.customApps) ? parsed.customApps : [],
         customCategories: Array.isArray(parsed.customCategories) ? parsed.customCategories : [],
         customIcons: Array.isArray(parsed.customIcons) ? parsed.customIcons : [],
@@ -601,6 +595,12 @@ function loadDatabaseForUser(user: UserProfile | null): LocalRoomDatabaseState {
           ? parsed.deletedProjectedRevenueIds.map(String)
           : [],
         deletedPackageRouteIds: deletedPackageIds,
+        deletedAccountIds: Array.isArray(parsed.deletedAccountIds)
+          ? parsed.deletedAccountIds.map(String)
+          : [],
+        deletedAccountTransferIds: Array.isArray(parsed.deletedAccountTransferIds)
+          ? parsed.deletedAccountTransferIds.map(String)
+          : [],
         lastSyncedAt: parsed.lastSyncedAt,
       };
       return pruneExpiredExpenseSelectedDates(
@@ -1544,7 +1544,7 @@ export default function App() {
   const [projectedDailyRate, setProjectedDailyRate] = useState<string>('');
   const [projectedAmount, setProjectedAmount] = useState<string>('');
   const [projectedDescription, setProjectedDescription] = useState<string>('');
-  const [projectedApp, setProjectedApp] = useState<string>('Particular');
+  const [projectedApp, setProjectedApp] = useState<string>('Entregas Flex');
   const [isEditingProjectedChannels, setIsEditingProjectedChannels] = useState<boolean>(false);
   const [editingProjectedChannelId, setEditingProjectedChannelId] = useState<string | null>(null);
   const [editingProjectedChannelName, setEditingProjectedChannelName] = useState<string>('');
@@ -2151,19 +2151,10 @@ export default function App() {
     setShowAuthScreen(true);
   };
 
-  // All Apps, Shifts & Categories
+  // All Apps, Shifts & Categories (100% focused on Entregas Flex; shifts are fully user-editable with zero fixed presets)
   const allApps = useMemo(() => {
-    const deleted = new Set(dbState.deletedAppIds || []);
-    const overrides = dbState.appOverrides || {};
-    const base = BASE_APPS.filter(a => !deleted.has(a.id) && a.id !== 'uber').map(a =>
-      overrides[a.id] ? { ...a, ...overrides[a.id] } : a
-    );
-    const custom = (dbState.customApps || [])
-      .filter(a => !deleted.has(a.id) && a.id !== 'uber' && a.name?.toLowerCase() !== 'uber')
-      .map(a => (overrides[a.id] ? { ...a, ...overrides[a.id] } : a));
-    const combined = [...base, ...custom];
-    return combined.length > 0 ? combined : BASE_APPS;
-  }, [dbState.appOverrides, dbState.customApps, dbState.deletedAppIds]);
+    return BASE_APPS;
+  }, []);
 
   const projectedChannels = useMemo(() => {
     const overrides = dbState.appOverrides || {};
@@ -2183,36 +2174,32 @@ export default function App() {
           c => c.id === target || c.name.toLowerCase() === target.toLowerCase()
         );
         if (match) return match;
-        const appMatch = allApps.find(
-          a => a.id === target || a.name.toLowerCase() === target.toLowerCase()
-        );
-        if (appMatch) {
-          return {
-            id: appMatch.name,
-            name: appMatch.name,
-            icon: appMatch.icon || '📦',
-            isOverridden: false,
-          };
-        }
-        return { id: target, name: target, icon: '📦', isOverridden: false };
+        return { id: 'Entregas Flex', name: target, icon: '📦', isOverridden: false };
       }
-      return projectedChannels[0] || { id: 'Particular', name: 'Particular', icon: '🛵', isOverridden: false };
+      return projectedChannels[0] || { id: 'Entregas Flex', name: 'Entregas Flex', icon: '📦', isOverridden: false };
     },
-    [projectedChannels, allApps]
+    [projectedChannels]
   );
 
   const allShifts = useMemo(() => {
     const deleted = new Set(dbState.deletedShiftIds || []);
     const overrides = dbState.shiftOverrides || {};
-    const base = BASE_SHIFTS.filter(s => !deleted.has(s.id)).map(s =>
-      overrides[s.id] ? { ...s, ...overrides[s.id] } : s
-    );
     const custom = (dbState.customShifts || [])
       .filter(s => !deleted.has(s.id))
       .map(s => (overrides[s.id] ? { ...s, ...overrides[s.id] } : s));
-    const combined = [...base, ...custom];
-    return combined.length > 0 ? combined : BASE_SHIFTS;
+    return custom;
   }, [dbState.shiftOverrides, dbState.customShifts, dbState.deletedShiftIds]);
+
+  const resolveShiftLabel = useCallback(
+    (shiftVal?: string): string => {
+      const raw = (shiftVal || '').trim();
+      if (!raw || raw.toLowerCase() === 'ajuste') return '';
+      const found = allShifts.find(s => s.id === raw || s.name.toLowerCase() === raw.toLowerCase());
+      if (found) return found.name;
+      return raw;
+    },
+    [allShifts]
+  );
 
   const motoCategories = useMemo(() => {
     return [...BASE_EXPENSE_CATEGORIES, ...dbState.customCategories];
@@ -2429,7 +2416,7 @@ export default function App() {
     mEntries.forEach(e => {
       const appInfo = allApps.find(
         a => a.id === e.app || a.name.toLowerCase() === (e.app || '').toLowerCase()
-      ) || { id: e.app || 'outros', name: e.app || 'Outros', icon: '🛵' };
+      ) || { id: 'flex', name: e.app === 'ajuste' ? 'Ajuste de Saldo' : (e.app || 'Entregas Flex'), icon: e.app === 'ajuste' ? '⚖️' : '📦' };
 
       const key = appInfo.name;
       if (!appMap[key]) {
@@ -3936,7 +3923,9 @@ export default function App() {
     setShowNewHouseholdInModal(false);
     setNewHouseholdNameInModal('');
     setEntryModalFeedback(null);
+    setSelectedAccountId(getDefaultAccountId(dbState.accounts || []) || '');
     setIsEntryModeDedicated(true);
+    setIsQuickFuelModal(false);
     setShowEntryModal(true);
   };
 
@@ -4221,7 +4210,7 @@ export default function App() {
         : ''
     );
     setProjectedDescription('');
-    setProjectedApp('Particular');
+    setProjectedApp('Entregas Flex');
     setIsEditingProjectedChannels(false);
     setEditingProjectedChannelId(null);
     setProjectedNotes('');
@@ -4777,9 +4766,10 @@ export default function App() {
   const [showEntryModal, setShowEntryModal] = useState<boolean>(false);
   const [entryMode, setEntryMode] = useState<'ganho' | 'gasto'>('ganho');
   const [isEntryModeDedicated, setIsEntryModeDedicated] = useState<boolean>(false);
+  const [isQuickFuelModal, setIsQuickFuelModal] = useState<boolean>(false);
   const [editingEntryId, setEditingEntryId] = useState<number | null>(null);
-  const [selectedApp, setSelectedApp] = useState<string>(BASE_APPS[0].id);
-  const [selectedShift, setSelectedShift] = useState<string>(BASE_SHIFTS[0].id);
+  const [selectedApp, setSelectedApp] = useState<string>('flex');
+  const [selectedShift, setSelectedShift] = useState<string>('');
   const [selectedCategory, setSelectedCategory] = useState<string>(BASE_EXPENSE_CATEGORIES[0].id);
   const [entryDate, setEntryDate] = useState<string>(todayStr());
   const [entryKm, setEntryKm] = useState<string>('');
@@ -4830,6 +4820,120 @@ export default function App() {
     setShowAdjustBalanceModal(true);
   };
 
+  // ================= CONTAS & CARTEIRAS (Carteira, Banco, Investimentos) =================
+  const [selectedAccountId, setSelectedAccountId] = useState<string>('');
+  const [showTransferModal, setShowTransferModal] = useState<boolean>(false);
+  const [transferInitialFromId, setTransferInitialFromId] = useState<string | undefined>(undefined);
+
+  const accountsSummary = useMemo(
+    () =>
+      computeAccountBalances(
+        dbState.accounts,
+        dbState.entries,
+        dbState.expenses,
+        dbState.accountTransfers
+      ),
+    [dbState.accounts, dbState.entries, dbState.expenses, dbState.accountTransfers]
+  );
+
+  const handleOpenTransferModal = (fromAccountId?: string) => {
+    setTransferInitialFromId(fromAccountId);
+    setShowTransferModal(true);
+  };
+
+  const handleSaveAccount = (account: FinancialAccount) => {
+    const current = Array.isArray(dbState.accounts) ? dbState.accounts : [];
+    const exists = current.some(a => a.id === account.id);
+    const shouldBeDefault = account.isDefault || current.length === 0;
+    const normalizedAcc: FinancialAccount = { ...account, isDefault: shouldBeDefault };
+    const nextAccounts = exists
+      ? current.map(a =>
+          a.id === normalizedAcc.id
+            ? normalizedAcc
+            : shouldBeDefault
+            ? { ...a, isDefault: false }
+            : a
+        )
+      : [
+          ...(shouldBeDefault ? current.map(a => ({ ...a, isDefault: false })) : current),
+          normalizedAcc,
+        ];
+    if (!nextAccounts.some(a => a.isDefault) && nextAccounts.length > 0) {
+      nextAccounts[0] = { ...nextAccounts[0], isDefault: true };
+    }
+    persistAndEnqueueWorkManager({
+      ...dbState,
+      accounts: nextAccounts,
+      deletedAccountIds: (dbState.deletedAccountIds || []).filter(id => id !== account.id),
+    });
+  };
+
+  const handleDeleteAccount = (accountId: string) => {
+    const current = Array.isArray(dbState.accounts) ? dbState.accounts : [];
+    let nextAccounts = current.filter(a => a.id !== accountId);
+    if (nextAccounts.length > 0 && !nextAccounts.some(a => a.isDefault)) {
+      nextAccounts = nextAccounts.map((a, idx) => (idx === 0 ? { ...a, isDefault: true } : a));
+    }
+    persistAndEnqueueWorkManager({
+      ...dbState,
+      accounts: nextAccounts,
+      deletedAccountIds: Array.from(
+        new Set([...(dbState.deletedAccountIds || []).map(String), String(accountId)])
+      ),
+    });
+    if (selectedAccountId === accountId) {
+      setSelectedAccountId(getDefaultAccountId(nextAccounts) || '');
+    }
+  };
+
+  const handleSetDefaultAccount = (accountId: string) => {
+    const current = Array.isArray(dbState.accounts) ? dbState.accounts : [];
+    const nextAccounts = current.map(a => ({ ...a, isDefault: a.id === accountId }));
+    persistAndEnqueueWorkManager({ ...dbState, accounts: nextAccounts });
+  };
+
+  const handleAdjustAccountBalance = (
+    accountId: string,
+    newRealBalance: number,
+    currentCalculatedBalance: number
+  ) => {
+    const diff = Math.round((newRealBalance - currentCalculatedBalance) * 100) / 100;
+    if (Math.abs(diff) < 0.01) return;
+    const current = Array.isArray(dbState.accounts) ? dbState.accounts : [];
+    const nextAccounts = current.map(a =>
+      a.id === accountId
+        ? {
+            ...a,
+            initialBalance: Math.round(((Number(a.initialBalance) || 0) + diff) * 100) / 100,
+            updatedAt: new Date().toISOString(),
+          }
+        : a
+    );
+    persistAndEnqueueWorkManager({ ...dbState, accounts: nextAccounts });
+  };
+
+  const handleConfirmTransfer = (transfer: AccountTransferEntry) => {
+    const nextTransfers = [transfer, ...(dbState.accountTransfers || [])];
+    persistAndEnqueueWorkManager({
+      ...dbState,
+      accountTransfers: nextTransfers,
+      deletedAccountTransferIds: (dbState.deletedAccountTransferIds || []).filter(
+        id => id !== transfer.id
+      ),
+    });
+  };
+
+  const handleDeleteTransfer = (transferId: string) => {
+    const nextTransfers = (dbState.accountTransfers || []).filter(t => t.id !== transferId);
+    persistAndEnqueueWorkManager({
+      ...dbState,
+      accountTransfers: nextTransfers,
+      deletedAccountTransferIds: Array.from(
+        new Set([...(dbState.deletedAccountTransferIds || []).map(String), String(transferId)])
+      ),
+    });
+  };
+
   const handleConfirmAdjustBalance = ({
     targetBalance,
     diff,
@@ -4846,6 +4950,7 @@ export default function App() {
     let nextDb: LocalRoomDatabaseState = { ...dbState };
     const txDate = date || todayStr();
     const txNote = notes.trim() || 'Ajuste de Saldo';
+    const defAccId = getDefaultAccountId(dbState.accounts || []) || undefined;
 
     if (diff > 0) {
       // Excedente -> Criar transação de Ganho (RideEntry)
@@ -4857,6 +4962,7 @@ export default function App() {
         km: 0,
         revenue: Math.round(diff * 100) / 100,
         hours: 0,
+        ...(defAccId ? { accountId: defAccId } : {}),
       };
       nextDb.entries = [...(nextDb.entries || []), newEntry];
     } else {
@@ -4868,6 +4974,7 @@ export default function App() {
         amount: Math.round(Math.abs(diff) * 100) / 100,
         expenseType: 'moto',
         description: txNote,
+        ...(defAccId ? { accountId: defAccId } : {}),
       };
       nextDb.expenses = [...(nextDb.expenses || []), newExpense];
     }
@@ -5060,19 +5167,20 @@ export default function App() {
     setEditingEntryId(null);
     setEntryMode('ganho');
     setIsEntryModeDedicated(true);
+    setIsQuickFuelModal(false);
     setEntryDate(todayStr());
-    if (allApps.length > 0) setSelectedApp(allApps[0].id);
+    setSelectedApp('flex');
     setEntryRev(String(rideData.revenue));
     setEntryKm(String(rideData.km));
     setEntryHours(String(rideData.hours > 0 ? rideData.hours : 0.5));
     setShowEntryModal(true);
-    setEntryModalFeedback(`Corrida do Radar (R$ ${rideData.revenue.toFixed(2)} · ${rideData.km} km) carregada!`);
+    setEntryModalFeedback(`Ganho Flex (R$ ${rideData.revenue.toFixed(2)} · ${rideData.km} km) carregado!`);
   };
 
   const startVoiceCaptureSession = () => {
     if (isRecordingVoice) return;
     setIsRecordingVoice(true);
-    setVoiceSpeechFeedback('Ouvindo... Fale por exemplo: "Ganho 25 reais no iFood 8 km" ou "Gasto 40 reais gasolina"');
+    setVoiceSpeechFeedback('Ouvindo... Fale por exemplo: "Ganho 180 reais no Flex 65 km" ou "Gasto 40 reais gasolina"');
 
     startSpeechRecognition(
       (parsed: ParsedVoiceEntry) => {
@@ -5086,14 +5194,7 @@ export default function App() {
           if (parsed.amount > 0) setEntryRev(String(parsed.amount));
           if (parsed.km > 0) setEntryKm(String(parsed.km));
           if (parsed.hours && parsed.hours > 0) setEntryHours(String(parsed.hours));
-          if (parsed.appOrCategoryName) {
-            const matchedApp = allApps.find(
-              a =>
-                a.name.toLowerCase().includes(parsed.appOrCategoryName!.toLowerCase()) ||
-                parsed.appOrCategoryName!.toLowerCase().includes(a.name.toLowerCase())
-            );
-            if (matchedApp) setSelectedApp(matchedApp.id);
-          }
+          setSelectedApp('flex');
         } else {
           if (parsed.amount > 0) setExpenseAmount(String(parsed.amount));
           if (parsed.appOrCategoryName) {
@@ -5108,6 +5209,7 @@ export default function App() {
 
         setVoiceSpeechFeedback(`Entendido: "${parsed.rawTranscript}"`);
         setIsEntryModeDedicated(false);
+        setIsQuickFuelModal(false);
         setShowEntryModal(true);
         setTimeout(() => setVoiceSpeechFeedback(null), 5000);
       },
@@ -5260,12 +5362,10 @@ export default function App() {
     setEditingShiftId(null);
     setShowNewCatInput(false);
     setNewCustomCatName('');
-    if (!allApps.some(a => a.id === selectedApp) && allApps.length > 0) {
-      setSelectedApp(allApps[0].id);
-    }
-    if (!allShifts.some(s => s.id === selectedShift) && allShifts.length > 0) {
-      setSelectedShift(allShifts[0].id);
-    }
+    setSelectedApp('');
+    setSelectedShift('');
+    setSelectedAccountId(getDefaultAccountId(dbState.accounts || []) || '');
+    setIsQuickFuelModal(false);
     setShowEntryModal(true);
   };
 
@@ -5273,6 +5373,7 @@ export default function App() {
     setEditingEntryId(null);
     setEntryMode('gasto');
     setIsEntryModeDedicated(true);
+    setIsQuickFuelModal(true);
     setExpenseType('moto');
     setHouseholdEntryMode('cotidiana');
     setEverydayHouseholdCategory('');
@@ -5290,6 +5391,7 @@ export default function App() {
     setEntryModalFeedback(null);
     setShowNewCatInput(false);
     setNewCustomCatName('');
+    setSelectedAccountId(getDefaultAccountId(dbState.accounts || []) || '');
     setShowEntryModal(true);
   };
 
@@ -5321,6 +5423,8 @@ export default function App() {
     setNewHouseholdDueDayInModal(10);
     setNewHouseholdDueMonthInModal(targetYM);
     setEntryModalFeedback(null);
+    setSelectedAccountId(getDefaultAccountId(dbState.accounts || []) || '');
+    setIsQuickFuelModal(false);
     setShowEntryModal(true);
   };
 
@@ -5340,8 +5444,9 @@ export default function App() {
     setShowNewHouseholdInModal(false);
     setNewHouseholdNameInModal('');
     if (type === 'ganho') {
-      setSelectedApp(item.app);
-      setSelectedShift(item.shift || (allShifts[0]?.id ?? BASE_SHIFTS[0].id));
+      setSelectedApp(item.app || 'flex');
+      const existingShiftLabel = resolveShiftLabel(item.shift);
+      setSelectedShift(existingShiftLabel);
       setEntryKm(String(item.km || ''));
       setEntryRev(String(item.revenue || ''));
       setEntryHours(String(item.hours || ''));
@@ -5385,6 +5490,8 @@ export default function App() {
       setExpenseDescription(item.description || '');
       setSelectedHouseholdExpenseId(isEverydayEdit ? '' : item.householdExpenseId || '');
     }
+    setSelectedAccountId(item.accountId || getDefaultAccountId(dbState.accounts || []) || '');
+    setIsQuickFuelModal(false);
     setShowEntryModal(true);
   };
 
@@ -5482,12 +5589,12 @@ export default function App() {
   };
 
   // Dedicated helper to save a new Custom Shift (Turno) immediately to Room DB
-  const handleCreateCustomShift = () => {
-    const trimmedName = newCustomShiftName.trim();
+  const handleCreateCustomShift = (directName?: string) => {
+    const trimmedName = (directName !== undefined ? directName : newCustomShiftName).trim();
     if (!trimmedName) return;
     const existing = allShifts.find(s => s.name.toLowerCase() === trimmedName.toLowerCase());
     if (existing) {
-      setSelectedShift(existing.id);
+      setSelectedShift(existing.name);
       setNewCustomShiftName('');
       setShowNewShiftInput(false);
       setEntryModalFeedback(`Turno "${existing.name}" selecionado.`);
@@ -5499,16 +5606,17 @@ export default function App() {
       ...dbState,
       customShifts: nextCustomShifts,
     });
-    setSelectedShift(id);
+    setSelectedShift(trimmedName);
     setNewCustomShiftName('');
     setShowNewShiftInput(false);
-    setEntryModalFeedback(`Novo Turno "${trimmedName}" salvo e selecionado!`);
+    setEntryModalFeedback(`Turno "${trimmedName}" salvo como atalho!`);
   };
 
   // Dedicated helper to save inline edits to an existing Shift (Turno)
   const handleSaveEditedShift = () => {
     if (!editingShiftId || !editingShiftName.trim()) return;
     const trimmed = editingShiftName.trim();
+    const prevObj = allShifts.find(s => s.id === editingShiftId);
     const isCustom = (dbState.customShifts || []).some(s => s.id === editingShiftId);
     const nextCustomShifts = isCustom
       ? (dbState.customShifts || []).map(s => (s.id === editingShiftId ? { ...s, name: trimmed } : s))
@@ -5522,12 +5630,15 @@ export default function App() {
       customShifts: nextCustomShifts,
       shiftOverrides: nextShiftOverrides,
     });
+    if (prevObj && selectedShift === prevObj.name) {
+      setSelectedShift(trimmed);
+    }
     setEditingShiftId(null);
     setEntryModalFeedback(`Turno "${trimmed}" atualizado!`);
   };
 
   const handleDeleteShift = (idToDelete: string) => {
-    if (allShifts.length <= 1) return;
+    const prevObj = allShifts.find(s => s.id === idToDelete);
     const nextCustomShifts = (dbState.customShifts || []).filter(s => s.id !== idToDelete);
     const nextDeletedShiftIds = Array.from(new Set([...(dbState.deletedShiftIds || []), idToDelete]));
     persistAndEnqueueWorkManager({
@@ -5535,9 +5646,8 @@ export default function App() {
       customShifts: nextCustomShifts,
       deletedShiftIds: nextDeletedShiftIds,
     });
-    if (selectedShift === idToDelete) {
-      const remaining = allShifts.filter(s => s.id !== idToDelete);
-      if (remaining.length > 0) setSelectedShift(remaining[0].id);
+    if (prevObj && (selectedShift === idToDelete || selectedShift === prevObj.name)) {
+      setSelectedShift('');
     }
     if (editingShiftId === idToDelete) {
       setEditingShiftId(null);
@@ -5554,65 +5664,15 @@ export default function App() {
       customCategories: [...(dbState.customCategories || [])],
     };
 
-    let finalAppId = selectedApp;
-    let finalShiftId = selectedShift;
+    let finalAppId = entryMode === 'ganho' ? (selectedApp.trim() || 'Outros Ganhos') : selectedApp;
+    let finalShiftId = selectedShift.trim();
     let finalCategoryId = selectedCategory;
     let savedPendingMeta = false;
 
-    // 1. Auto-save pending new custom App/Local if user typed it and clicked main Save button directly
-    if (showNewAppInput && newCustomAppName.trim()) {
-      const trimmedApp = newCustomAppName.trim();
-      const iconVal = newCustomAppIcon.trim() || '🛵';
-      const existingApp = allApps.find(a => a.name.toLowerCase() === trimmedApp.toLowerCase());
-      if (existingApp) {
-        finalAppId = existingApp.id;
-      } else {
-        const newAppId = 'app_' + Date.now();
-        nextDb.customApps = [...nextDb.customApps, { id: newAppId, name: trimmedApp, icon: iconVal }];
-        finalAppId = newAppId;
-      }
-      setSelectedApp(finalAppId);
-      setNewCustomAppName('');
-      setNewCustomAppIcon('🛵');
-      setShowNewAppInput(false);
-      savedPendingMeta = true;
-    }
-
-    // 2. Auto-save pending edited App/Local if user left inline app editor open
-    if (editingAppId && editingAppName.trim()) {
-      const trimmedEditApp = editingAppName.trim();
-      const iconVal = editingAppIcon.trim() || '🛵';
-      nextDb.customApps = nextDb.customApps.map(a =>
-        a.id === editingAppId ? { ...a, name: trimmedEditApp, icon: iconVal } : a
-      );
-      nextDb.appOverrides = {
-        ...nextDb.appOverrides,
-        [editingAppId]: { name: trimmedEditApp, icon: iconVal },
-      };
-      setEditingAppId(null);
-      savedPendingMeta = true;
-    }
-
-    // 3. Auto-save pending new custom Shift (Turno) if user typed it and clicked main Save button directly
-    if (showNewShiftInput && newCustomShiftName.trim()) {
-      const trimmedShift = newCustomShiftName.trim();
-      const existingShift = allShifts.find(s => s.name.toLowerCase() === trimmedShift.toLowerCase());
-      if (existingShift) {
-        finalShiftId = existingShift.id;
-      } else {
-        const newShiftId = 'shift_' + (Date.now() + 1);
-        nextDb.customShifts = [...(nextDb.customShifts || []), { id: newShiftId, name: trimmedShift }];
-        finalShiftId = newShiftId;
-      }
-      setSelectedShift(finalShiftId);
-      setNewCustomShiftName('');
-      setShowNewShiftInput(false);
-      savedPendingMeta = true;
-    }
-
-    // 4. Auto-save pending edited Shift (Turno) if user left inline shift editor open
+    // 1. Auto-save pending edited Shift (Turno) if user left inline shift editor open
     if (editingShiftId && editingShiftName.trim()) {
       const trimmedEditShift = editingShiftName.trim();
+      const prevObj = allShifts.find(s => s.id === editingShiftId);
       nextDb.customShifts = (nextDb.customShifts || []).map(s =>
         s.id === editingShiftId ? { ...s, name: trimmedEditShift } : s
       );
@@ -5620,11 +5680,14 @@ export default function App() {
         ...(nextDb.shiftOverrides || {}),
         [editingShiftId]: { name: trimmedEditShift },
       };
+      if (prevObj && finalShiftId === prevObj.name) {
+        finalShiftId = trimmedEditShift;
+      }
       setEditingShiftId(null);
       savedPendingMeta = true;
     }
 
-    // 5. Auto-save pending new Expense Category if user typed it and clicked main Save button directly
+    // 2. Auto-save pending new Expense Category if user typed it and clicked main Save button directly
     if (showNewCatInput && newCustomCatName.trim()) {
       const trimmedCat = newCustomCatName.trim();
       const existingCat = allCategories.find(c => c.name.toLowerCase() === trimmedCat.toLowerCase());
@@ -5649,13 +5712,18 @@ export default function App() {
         if (savedPendingMeta) {
           persistAndEnqueueWorkManager(nextDb);
           setEntryModalFeedback(
-            'Novo aplicativo/turno salvo com sucesso! Informe KM Rodados ou Faturamento (R$) para registrar a corrida.'
+            'Turno salvo com sucesso! Informe o Valor (R$) ou KM Rodados para registrar o ganho.'
           );
         } else {
-          setEntryModalFeedback('Informe pelo menos KM Rodados ou Faturamento (R$) para registrar a corrida.');
+          setEntryModalFeedback('Informe pelo menos o Valor (R$) ou KM Rodados para registrar o ganho.');
         }
         return;
       }
+
+      const effectiveAccountId =
+        (dbState.accounts || []).length > 0
+          ? selectedAccountId || getDefaultAccountId(dbState.accounts || []) || undefined
+          : undefined;
 
       const updatedEntries =
         editingEntryId !== null
@@ -5669,6 +5737,7 @@ export default function App() {
                     km: kmVal,
                     revenue: revVal,
                     hours: hrsVal,
+                    ...(effectiveAccountId ? { accountId: effectiveAccountId } : { accountId: undefined }),
                   }
                 : e
             )
@@ -5682,6 +5751,7 @@ export default function App() {
                 km: kmVal,
                 revenue: revVal,
                 hours: hrsVal,
+                ...(effectiveAccountId ? { accountId: effectiveAccountId } : {}),
               },
             ];
 
@@ -5770,6 +5840,11 @@ export default function App() {
         }
       }
 
+      const effectiveExpAccountId =
+        (dbState.accounts || []).length > 0
+          ? selectedAccountId || getDefaultAccountId(dbState.accounts || []) || undefined
+          : undefined;
+
       const updatedExpenses: ExpenseEntry[] =
         editingEntryId !== null
           ? nextDb.expenses.map(e =>
@@ -5790,6 +5865,7 @@ export default function App() {
                       expenseType === 'moto'
                         ? selectedBikeExpenseId || undefined
                         : undefined,
+                    ...(effectiveExpAccountId ? { accountId: effectiveExpAccountId } : { accountId: undefined }),
                     ...(isFuel
                       ? {
                           liters: litersVal,
@@ -5821,6 +5897,7 @@ export default function App() {
                   expenseType === 'moto'
                     ? selectedBikeExpenseId || undefined
                     : undefined,
+                ...(effectiveExpAccountId ? { accountId: effectiveExpAccountId } : {}),
                 ...(isFuel
                   ? {
                       liters: litersVal,
@@ -5889,6 +5966,7 @@ export default function App() {
     }
 
     setEntryModalFeedback(null);
+    setIsQuickFuelModal(false);
     setShowEntryModal(false);
     setEditingEntryId(null);
     setSelectedHouseholdExpenseId('');
@@ -6181,8 +6259,8 @@ export default function App() {
       if (!appStatsMap[e.app]) {
         appStatsMap[e.app] = {
           id: e.app,
-          name: e.app,
-          icon: '🛵',
+          name: e.app === 'ajuste' ? 'Ajuste de Saldo' : (e.app || 'Entregas Flex'),
+          icon: e.app === 'ajuste' ? '⚖️' : '📦',
           rev: 0,
           km: 0,
           hours: 0,
@@ -6216,7 +6294,7 @@ export default function App() {
     });
     dbState.entries.forEach(e => {
       if (e.isCancelled) return;
-      const shId = e.shift || 'almoco';
+      const shId = resolveShiftLabel(e.shift) || 'Sem turno';
       if (!shiftStatsMap[shId]) {
         shiftStatsMap[shId] = { id: shId, name: shId, rev: 0, km: 0, hours: 0, count: 0 };
       }
@@ -6381,14 +6459,14 @@ export default function App() {
       },
       {
         id: 'multi_app',
-        icon: '🗺️',
-        title: 'Estrategista Multi-App',
-        desc: 'Registre corridas em pelo menos 3 aplicativos diferentes',
-        current: uniqueAppsUsedCount,
+        icon: '📦',
+        title: 'Rotas Flex Consistentes',
+        desc: 'Registre pelo menos 3 lançamentos de entregas Flex',
+        current: dbState.entries.filter(e => !e.isCancelled).length,
         target: 3,
-        unit: 'apps',
-        unlocked: uniqueAppsUsedCount >= 3,
-        pct: Math.min(100, Math.round((uniqueAppsUsedCount / 3) * 100)),
+        unit: 'rotas',
+        unlocked: dbState.entries.filter(e => !e.isCancelled).length >= 3,
+        pct: Math.min(100, Math.round((dbState.entries.filter(e => !e.isCancelled).length / 3) * 100)),
       },
       {
         id: 'positive_profit',
@@ -6517,6 +6595,7 @@ export default function App() {
     streakCount,
     allApps,
     allShifts,
+    resolveShiftLabel,
     maintAlertStats,
     chart7Days,
   ]);
@@ -9725,6 +9804,15 @@ export default function App() {
                         </div>
                       </div>
 
+                      {/* Saldo dividido entre Carteira, Bancos e Investimentos */}
+                      <AccountBalanceStrip
+                        isDark={isDark}
+                        summary={accountsSummary}
+                        compact
+                        onManageAccounts={() => setActiveTab('settings')}
+                        onOpenTransfer={handleOpenTransferModal}
+                      />
+
                       {/* ========================================================================= */}
                       {/* VENCIMENTO DE HOJE & IMPACTO NO SALDO ATUAL DO MOTOBOY                    */}
                       {/* REGRA: SÓ DEVE APARECER QUANDO HOUVER VENCIMENTO NO DIA, CASO CONTRÁRIO OCULTO */}
@@ -12219,6 +12307,14 @@ export default function App() {
                   })()}
                 </div>
 
+                {/* Saldo dividido entre Carteira, Bancos e Investimentos */}
+                <AccountBalanceStrip
+                  isDark={isDark}
+                  summary={accountsSummary}
+                  onManageAccounts={() => setActiveTab('settings')}
+                  onOpenTransfer={handleOpenTransferModal}
+                />
+
                 {/* SEÇÃO DE PROJEÇÃO / FATURAMENTO FUTURO PREVISTO DO MÊS (Minimalista sem fundo) */}
                 <div className="rounded-2xl p-4 sm:p-5 bg-transparent border border-sky-500/35 transition-all">
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -12636,7 +12732,7 @@ export default function App() {
                             className="px-4 py-2 rounded-xl text-xs font-black bg-transparent border border-[#FF6A1A] text-[#FF6A1A] hover:bg-[#FF6A1A]/10 transition-colors cursor-pointer flex items-center gap-1.5"
                           >
                             <Plus className="w-4 h-4" />
-                            <span>Lançar Corrida Neste Mês</span>
+                            <span>Lançar Ganho Flex Neste Mês</span>
                           </button>
                         </div>
                       );
@@ -12647,9 +12743,14 @@ export default function App() {
                         {sorted.map(entry => {
                           const appInfo = allApps.find(
                             a => a.id === entry.app || a.name.toLowerCase() === (entry.app || '').toLowerCase()
-                          ) || { id: entry.app || 'outros', name: entry.app || 'Outros', icon: '🛵' };
+                          ) || {
+                            id: entry.app || 'flex',
+                            name: entry.app === 'ajuste' ? 'Ajuste de Saldo' : (entry.app || 'Entregas Flex'),
+                            icon: entry.app === 'ajuste' ? '⚖️' : '📦',
+                          };
 
-                          const shiftInfo = allShifts.find(s => s.id === entry.shift);
+                          const shiftLabel = resolveShiftLabel(entry.shift);
+                          const shiftInfo = shiftLabel ? { name: shiftLabel } : null;
                           const rev = Number(entry.revenue || 0);
                           const km = Number(entry.km || 0);
                           const hours = Number(entry.hours || 0);
@@ -16059,7 +16160,7 @@ export default function App() {
         {activeTab === 'history' && (
           <div className="flex flex-col gap-4 sm:gap-6">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <h1 className="text-xl sm:text-2xl font-black">Histórico de Corridas & Despesas</h1>
+              <h1 className="text-xl sm:text-2xl font-black">Histórico Flex & Despesas</h1>
               <div className="flex items-center gap-2 flex-wrap">
                 {/* Filtro por Tipo */}
                 <div className={`flex items-center gap-1 p-1 rounded-xl sm:rounded-2xl overflow-x-auto max-w-full no-scrollbar ${surfaceSubtle}`}>
@@ -16147,8 +16248,12 @@ export default function App() {
                   .map(item => {
                     const [, m, d] = (item.date || todayStr()).split('-');
                     if (item.itemType === 'ganho') {
-                      const app = allApps.find(a => a.id === item.app) || { name: item.app, icon: '🛵' };
-                      const shift = allShifts.find(s => s.id === item.shift);
+                      const app = allApps.find(a => a.id === item.app) || {
+                        name: item.app === 'ajuste' ? 'Ajuste de Saldo' : (item.app || 'Entregas Flex'),
+                        icon: item.app === 'ajuste' ? '⚖️' : '📦',
+                      };
+                      const shiftLabel = resolveShiftLabel(item.shift);
+                      const shift = shiftLabel ? { name: shiftLabel } : null;
                       const rev = Number(item.revenue || 0);
                       const km = Number(item.km || 0);
                       const avgKmBase = Math.max(20, financialIntelligence.dailyKm || 90);
@@ -16185,8 +16290,21 @@ export default function App() {
                                   </span>
                                 )}
                               </div>
-                              <div className={`text-[11px] sm:text-xs tabular-nums truncate ${mutedText}`}>
-                                {shift ? shift.name.split(' ')[0] : 'Turno'} · {item.km} km · {item.hours || 0}h
+                              <div className={`text-[11px] sm:text-xs tabular-nums truncate flex items-center gap-1.5 flex-wrap ${mutedText}`}>
+                                <span>{shift ? `${shift.name} · ` : ''}{item.km} km · {item.hours || 0}h</span>
+                                {accountsSummary.items.length > 0 && (() => {
+                                  const targetId = item.accountId && accountsSummary.byId[item.accountId]
+                                    ? item.accountId
+                                    : accountsSummary.defaultAccountId;
+                                  const acc = targetId ? accountsSummary.byId[targetId]?.account : undefined;
+                                  if (!acc) return null;
+                                  return (
+                                    <span className={`inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.2 rounded-md border ${dividerBorder} ${mutedText}`}>
+                                      <span>{acc.icon || ACCOUNT_TYPE_META[acc.type].defaultIcon}</span>
+                                      <span>{acc.name}</span>
+                                    </span>
+                                  );
+                                })()}
                               </div>
                               {km > 0 && !item.isCancelled && (
                                 <div className="flex items-center gap-1.5 flex-wrap mt-1 text-[10px] font-bold">
@@ -16330,6 +16448,19 @@ export default function App() {
                                 }`}>
                                   {isHousehold ? '🏠 Casa & Família' : '🛵 Despesa Moto'}
                                 </span>
+                                {accountsSummary.items.length > 0 && (() => {
+                                  const targetId = item.accountId && accountsSummary.byId[item.accountId]
+                                    ? item.accountId
+                                    : accountsSummary.defaultAccountId;
+                                  const acc = targetId ? accountsSummary.byId[targetId]?.account : undefined;
+                                  if (!acc) return null;
+                                  return (
+                                    <span className={`inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.2 rounded-md border ${dividerBorder} ${mutedText} shrink-0`}>
+                                      <span>{acc.icon || ACCOUNT_TYPE_META[acc.type].defaultIcon}</span>
+                                      <span>{acc.name}</span>
+                                    </span>
+                                  );
+                                })()}
                                 {item.description && (
                                   <span className="truncate italic">· {item.description}</span>
                                 )}
@@ -17288,7 +17419,22 @@ export default function App() {
               </div>
             </div>
 
-            {/* 2. METAS FINANCEIRAS (Design Minimalista sem cards) */}
+            {/* 2. CONTAS & CARTEIRAS (Divisão do saldo em carteira, bancos e investimentos) */}
+            <AccountsSettingsSection
+              isDark={isDark}
+              summary={accountsSummary}
+              transfers={dbState.accountTransfers || []}
+              onSaveAccount={handleSaveAccount}
+              onDeleteAccount={handleDeleteAccount}
+              onSetDefaultAccount={handleSetDefaultAccount}
+              onAdjustAccountBalance={handleAdjustAccountBalance}
+              onOpenTransfer={handleOpenTransferModal}
+              onDeleteTransfer={handleDeleteTransfer}
+            />
+
+            <div className={`border-b ${dividerBorder}`} />
+
+            {/* 3. METAS FINANCEIRAS (Design Minimalista sem cards) */}
             <div className="flex flex-col gap-3">
               <div className="text-xs font-black uppercase tracking-wider text-[#FF6A1A]">
                 Metas de Faturamento
@@ -17787,9 +17933,22 @@ export default function App() {
               <div className="grid grid-cols-2 gap-2.5">
                 {[
                   {
-                    id: 'ganho',
-                    title: 'Registrar Ganho',
-                    subtitle: 'Corrida ou entrega',
+                    id: 'pacotes',
+                    title: 'Entregas Flex',
+                    subtitle: 'Entregas, bônus e KM do dia',
+                    icon: Package,
+                    badgeClass: 'bg-amber-500/15 border-amber-500/35 text-amber-400',
+                    hoverBorder: 'hover:border-amber-500/60',
+                    spanFull: true,
+                    onSelect: () => {
+                      closeQuickRegisterCockpit(true);
+                      setShowPackageRouteModal(true);
+                    },
+                  },
+                  {
+                    id: 'outras_receitas',
+                    title: 'Outros Ganhos',
+                    subtitle: 'Outras receitas e extras',
                     icon: TrendingUp,
                     badgeClass: 'bg-emerald-500/15 border-emerald-500/35 text-emerald-400',
                     hoverBorder: 'hover:border-emerald-500/60',
@@ -17810,58 +17969,6 @@ export default function App() {
                     onSelect: () => {
                       closeQuickRegisterCockpit(true);
                       openNewEntryModal('gasto', true);
-                    },
-                  },
-                  {
-                    id: 'despesa_moto',
-                    title: 'Despesa da Moto',
-                    subtitle: 'Manutenção ou peça',
-                    icon: Wrench,
-                    badgeClass: 'bg-[#FF6A1A]/15 border-[#FF6A1A]/35 text-[#FF6A1A]',
-                    hoverBorder: 'hover:border-[#FF6A1A]/60',
-                    spanFull: false,
-                    onSelect: () => {
-                      closeQuickRegisterCockpit(true);
-                      openNewBikeExpenseModal();
-                    },
-                  },
-                  {
-                    id: 'despesa_casa',
-                    title: 'Despesa da Casa',
-                    subtitle: 'Cotidiana ou conta mensal',
-                    icon: Home,
-                    badgeClass: 'bg-blue-500/15 border-blue-500/35 text-blue-400',
-                    hoverBorder: 'hover:border-blue-500/60',
-                    spanFull: false,
-                    onSelect: () => {
-                      closeQuickRegisterCockpit(true);
-                      openNewHouseholdExpenseModal('cotidiana');
-                    },
-                  },
-                  {
-                    id: 'faturamento_previsto',
-                    title: 'Faturamento Previsto',
-                    subtitle: 'Dias futuros no calendário',
-                    icon: CalendarDays,
-                    badgeClass: 'bg-sky-500/15 border-sky-500/35 text-sky-400',
-                    hoverBorder: 'hover:border-sky-500/60',
-                    spanFull: false,
-                    onSelect: () => {
-                      closeQuickRegisterCockpit(true);
-                      openNewProjectedRevenueModal();
-                    },
-                  },
-                  {
-                    id: 'pacotes',
-                    title: 'Entregas Flex',
-                    subtitle: 'Entregas, bônus e KM do dia',
-                    icon: Package,
-                    badgeClass: 'bg-amber-500/15 border-amber-500/35 text-amber-400',
-                    hoverBorder: 'hover:border-amber-500/60',
-                    spanFull: false,
-                    onSelect: () => {
-                      closeQuickRegisterCockpit(true);
-                      setShowPackageRouteModal(true);
                     },
                   },
                 ].map((action, idx) => {
@@ -18045,7 +18152,10 @@ export default function App() {
       {showEntryModal && (
         <div
           className="fixed inset-0 z-50 bg-black/75 backdrop-blur-xs flex items-end sm:items-center justify-center p-0 sm:p-4"
-          onClick={() => setShowEntryModal(false)}
+          onClick={() => {
+            setShowEntryModal(false);
+            setIsQuickFuelModal(false);
+          }}
         >
           <div
             onClick={e => e.stopPropagation()}
@@ -18056,38 +18166,59 @@ export default function App() {
                 {(isEntryModeDedicated || editingEntryId !== null) && (
                   <div
                     className={`w-10 h-10 rounded-2xl border flex items-center justify-center shrink-0 ${
-                      entryMode === 'ganho'
+                      isQuickFuelModal
+                        ? 'bg-amber-500/15 border-amber-500/40 text-amber-400'
+                        : entryMode === 'ganho'
                         ? 'bg-emerald-500/15 border-emerald-500/40 text-emerald-400'
                         : 'bg-rose-500/15 border-rose-500/40 text-rose-400'
                     }`}
                   >
-                    {entryMode === 'ganho' ? <TrendingUp className="w-5 h-5" /> : <Receipt className="w-5 h-5" />}
+                    {isQuickFuelModal ? (
+                      <Fuel className="w-5 h-5" />
+                    ) : entryMode === 'ganho' ? (
+                      <TrendingUp className="w-5 h-5" />
+                    ) : (
+                      <Receipt className="w-5 h-5" />
+                    )}
                   </div>
                 )}
                 <div className="min-w-0">
                   {(isEntryModeDedicated || editingEntryId !== null) && (
                     <span
                       className={`text-[10px] font-black uppercase tracking-wider block ${
-                        entryMode === 'ganho' ? 'text-emerald-400' : 'text-rose-400'
+                        isQuickFuelModal
+                          ? 'text-amber-400'
+                          : entryMode === 'ganho'
+                          ? 'text-emerald-400'
+                          : 'text-rose-400'
                       }`}
                     >
-                      {entryMode === 'ganho' ? 'Entrada de Corridas' : 'Lançamento de Despesa'}
+                      {isQuickFuelModal
+                        ? 'Menu Rápido · Combustível'
+                        : entryMode === 'ganho'
+                        ? 'Outras Receitas'
+                        : 'Lançamento de Despesa'}
                     </span>
                   )}
                   <h3 className="text-base sm:text-lg font-black leading-tight">
-                    {editingEntryId !== null
+                    {isQuickFuelModal
+                      ? 'Registrar Abastecimento'
+                      : editingEntryId !== null
                       ? entryMode === 'ganho'
-                        ? 'Editar Corrida'
+                        ? 'Editar Ganho'
                         : 'Editar Gasto'
                       : entryMode === 'ganho'
-                      ? 'Registrar Corrida'
+                      ? 'Registrar Outro Ganho'
                       : 'Registrar Gasto'}
                   </h3>
                 </div>
               </div>
               <button
                 type="button"
-                onClick={() => setShowEntryModal(false)}
+                onClick={() => {
+                  setShowEntryModal(false);
+                  setIsQuickFuelModal(false);
+                }}
                 className={`p-2 rounded-xl ${surfaceSubtle} hover:border-[#FF6A1A] cursor-pointer shrink-0`}
                 title="Fechar"
               >
@@ -18104,7 +18235,7 @@ export default function App() {
                     entryMode === 'ganho' ? 'bg-[#FF6A1A] text-black' : surfaceSubtle
                   }`}
                 >
-                  Ganho / Corrida
+                  Outros Ganhos
                 </button>
                 <button
                   type="button"
@@ -18120,44 +18251,186 @@ export default function App() {
 
             {entryMode === 'ganho' ? (
               <div className="flex flex-col gap-4">
-                {/* APLICATIVO / LOCAL SECTION (SELECT, ADD & EDIT) */}
+                {/* ORIGEM / DESCRIÇÃO DA RECEITA (EDITÁVEL + ATALHOS SALVOS) */}
                 <div>
-                  <div className="flex items-center justify-between gap-2 mb-2">
-                    <label className={`text-xs font-bold ${mutedText}`}>Aplicativo / Local</label>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setIsEditingApps(prev => !prev);
-                        setEditingAppId(null);
-                      }}
-                      className={`text-[11px] font-bold flex items-center gap-1 px-2.5 py-1 rounded-lg cursor-pointer transition-colors ${
-                        isEditingApps
-                          ? 'bg-[#FF6A1A] text-black'
-                          : `${surfaceSubtle} text-[#FF6A1A] hover:border-[#FF6A1A]`
-                      }`}
-                    >
-                      <Edit3 className="w-3 h-3" />
-                      <span>{isEditingApps ? 'Concluir Edição' : 'Editar Apps'}</span>
-                    </button>
+                  <label className={`block text-xs font-bold mb-2 ${mutedText}`}>
+                    Origem / Descrição da Receita
+                  </label>
+                  <div className="flex items-center gap-2">
+                    <div className="relative flex-1 min-w-0">
+                      <input
+                        type="text"
+                        value={selectedApp === 'flex' ? 'Entregas Flex' : selectedApp}
+                        onChange={e => setSelectedApp(e.target.value)}
+                        placeholder="Ex: Extra, Gorjeta, Venda, Reembolso, Bico..."
+                        className={`w-full px-3 py-2.5 pr-8 rounded-xl text-sm font-bold outline-none ${inputSurface}`}
+                      />
+                      {selectedApp && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedApp('')}
+                          title="Limpar origem"
+                          className={`absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-lg ${mutedText} hover:text-current cursor-pointer`}
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    {selectedApp.trim() &&
+                      selectedApp.trim().toLowerCase() !== 'flex' &&
+                      !(dbState.customApps || []).some(
+                        a => a.name.toLowerCase() === selectedApp.trim().toLowerCase()
+                      ) && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const trimmed = selectedApp.trim();
+                            if (!trimmed) return;
+                            const id = 'app_' + Date.now();
+                            const nextCustomApps = [
+                              ...(dbState.customApps || []),
+                              { id, name: trimmed, icon: '💵' },
+                            ];
+                            persistAndEnqueueWorkManager({
+                              ...dbState,
+                              customApps: nextCustomApps,
+                            });
+                            setEntryModalFeedback(`Origem "${trimmed}" salva como atalho!`);
+                          }}
+                          className="px-3 py-2.5 rounded-xl text-xs font-bold border border-[#FF6A1A] text-[#FF6A1A] hover:bg-[#FF6A1A]/10 cursor-pointer shrink-0 whitespace-nowrap"
+                          title="Salvar esta origem como atalho"
+                        >
+                          + Salvar atalho
+                        </button>
+                      )}
                   </div>
 
-                  <div className="flex flex-wrap gap-2">
-                    {allApps.map(a => {
-                      const isSelected = selectedApp === a.id;
-                      const isBeingEdited = editingAppId === a.id;
-                      return (
-                        <div key={a.id} className="inline-flex items-center">
+                  {(dbState.customApps || []).length > 0 && (
+                    <div className="flex flex-wrap gap-2 mt-2.5">
+                      {(dbState.customApps || []).map(a => {
+                        const isSelected =
+                          selectedApp.trim().toLowerCase() === a.name.toLowerCase();
+                        return (
+                          <div
+                            key={a.id}
+                            className={`inline-flex items-center rounded-xl overflow-hidden border transition-colors ${
+                              isSelected
+                                ? 'bg-[#FF6A1A] text-black border-[#FF6A1A]'
+                                : `${surfaceSubtle} hover:border-[#FF6A1A]/50`
+                            }`}
+                          >
+                            <button
+                              type="button"
+                              onClick={() => setSelectedApp(a.name)}
+                              className="px-3 py-1.5 text-xs font-bold cursor-pointer flex items-center gap-1"
+                            >
+                              <span>{a.icon || '💵'}</span>
+                              <span>{a.name}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextCustomApps = (dbState.customApps || []).filter(
+                                  item => item.id !== a.id
+                                );
+                                persistAndEnqueueWorkManager({
+                                  ...dbState,
+                                  customApps: nextCustomApps,
+                                });
+                              }}
+                              title={`Remover atalho ${a.name}`}
+                              className={`pr-2 pl-0.5 py-1.5 cursor-pointer opacity-60 hover:opacity-100`}
+                            >
+                              <X className="w-3 h-3" />
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* TURNO SECTION (100% EDITÁVEL, NADA FIXO) */}
+                <div>
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <label className={`text-xs font-bold ${mutedText}`}>
+                      Turno (Opcional e Editável)
+                    </label>
+                    {allShifts.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const nextEdit = !isEditingShifts;
+                          setIsEditingShifts(nextEdit);
+                          if (!nextEdit) {
+                            setEditingShiftId(null);
+                          }
+                        }}
+                        className={`text-[11px] font-bold flex items-center gap-1 px-2.5 py-1 rounded-lg cursor-pointer transition-colors ${
+                          isEditingShifts
+                            ? 'bg-[#FF6A1A] text-black'
+                            : `${surfaceSubtle} text-[#FF6A1A] hover:border-[#FF6A1A]`
+                        }`}
+                      >
+                        <Edit3 className="w-3 h-3" />
+                        <span>{isEditingShifts ? 'Concluir Edição' : 'Editar Atalhos'}</span>
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <div className="relative flex-1 min-w-0">
+                      <input
+                        type="text"
+                        value={selectedShift}
+                        onChange={e => setSelectedShift(e.target.value)}
+                        placeholder="Digite o turno (ex: Manhã, Rota 1, Comercial...)"
+                        className={`w-full px-3 py-2.5 pr-8 rounded-xl text-sm font-bold outline-none ${inputSurface}`}
+                      />
+                      {selectedShift && (
+                        <button
+                          type="button"
+                          onClick={() => setSelectedShift('')}
+                          title="Limpar turno"
+                          className={`absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded-lg ${mutedText} hover:text-current cursor-pointer`}
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    {selectedShift.trim() &&
+                      !allShifts.some(
+                        s => s.name.toLowerCase() === selectedShift.trim().toLowerCase()
+                      ) && (
+                        <button
+                          type="button"
+                          onClick={() => handleCreateCustomShift(selectedShift)}
+                          className="px-3 py-2.5 rounded-xl text-xs font-bold border border-[#FF6A1A] text-[#FF6A1A] hover:bg-[#FF6A1A]/10 cursor-pointer shrink-0 whitespace-nowrap"
+                          title="Salvar este turno como atalho reutilizável"
+                        >
+                          + Salvar atalho
+                        </button>
+                      )}
+                  </div>
+
+                  {allShifts.length > 0 && (
+                    <div className="flex flex-wrap gap-2 mt-2.5">
+                      {allShifts.map(s => {
+                        const isSelected =
+                          selectedShift.trim().toLowerCase() === s.name.toLowerCase();
+                        const isBeingEdited = editingShiftId === s.id;
+                        return (
                           <button
+                            key={s.id}
                             type="button"
                             onClick={() => {
-                              setSelectedApp(a.id);
-                              if (isEditingApps) {
-                                setEditingAppId(a.id);
-                                setEditingAppName(a.name);
-                                setEditingAppIcon(a.icon || '🛵');
+                              setSelectedShift(s.name);
+                              if (isEditingShifts) {
+                                setEditingShiftId(s.id);
+                                setEditingShiftName(s.name);
                               }
                             }}
-                            className={`px-3.5 py-2 rounded-xl text-xs font-bold cursor-pointer transition-colors flex items-center gap-1.5 ${
+                            className={`px-3 py-1.5 rounded-xl text-xs font-bold cursor-pointer transition-colors flex items-center gap-1.5 ${
                               isBeingEdited
                                 ? 'ring-2 ring-[#FF6A1A] bg-[#FF6A1A]/20 text-[#FF6A1A]'
                                 : isSelected
@@ -18165,231 +18438,20 @@ export default function App() {
                                 : `${surfaceSubtle} hover:border-[#FF6A1A]/50`
                             }`}
                           >
-                            <span>{a.icon}</span>
-                            <span>{a.name}</span>
-                            {isEditingApps && <Edit3 className="w-3 h-3 ml-0.5 opacity-80" />}
+                            <span>{s.name}</span>
+                            {isEditingShifts && <Edit3 className="w-3 h-3 opacity-80" />}
                           </button>
-                        </div>
-                      );
-                    })}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowNewAppInput(prev => !prev);
-                        setEditingAppId(null);
-                      }}
-                      className={`px-3.5 py-2 rounded-xl text-xs font-bold border border-[#FF6A1A] cursor-pointer transition-colors ${
-                        showNewAppInput ? 'bg-[#FF6A1A] text-black' : 'text-[#FF6A1A] hover:bg-[#FF6A1A]/10'
-                      }`}
-                    >
-                      + Novo App / Local
-                    </button>
-                  </div>
-
-                  {/* Inline Editor for an Existing App / Local */}
-                  {editingAppId && (
-                    <div className={`mt-2.5 p-3 rounded-2xl border border-[#FF6A1A]/50 ${surfaceSubtle} flex flex-col gap-2.5`}>
-                      <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-extrabold text-[#FF6A1A]">
-                          Editar Aplicativo / Local Selecionado
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => setEditingAppId(null)}
-                          className={`p-1 rounded-lg ${mutedText} hover:text-white cursor-pointer`}
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                      <div className="flex gap-2">
-                        <input
-                          type="text"
-                          value={editingAppIcon}
-                          onChange={e => setEditingAppIcon(e.target.value)}
-                          placeholder="🛵"
-                          className={`w-12 px-2 py-2 rounded-xl text-center text-sm font-bold outline-none ${inputSurface}`}
-                          title="Ícone / Emoji"
-                        />
-                        <input
-                          type="text"
-                          value={editingAppName}
-                          onChange={e => setEditingAppName(e.target.value)}
-                          onKeyDown={e => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              handleSaveEditedApp();
-                            }
-                          }}
-                          placeholder="Nome do App ou Local"
-                          className={`flex-1 px-3 py-2 rounded-xl text-xs font-bold outline-none ${inputSurface}`}
-                        />
-                      </div>
-                      <div className="flex items-center justify-between gap-2">
-                        {allApps.length > 1 ? (
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteApp(editingAppId)}
-                            className="px-3 py-1.5 rounded-xl text-[11px] font-bold bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 cursor-pointer flex items-center gap-1"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            <span>Excluir</span>
-                          </button>
-                        ) : (
-                          <span />
-                        )}
-                        <button
-                          type="button"
-                          onClick={handleSaveEditedApp}
-                          className="px-4 py-1.5 rounded-xl text-xs font-bold bg-[#FF6A1A] text-black cursor-pointer flex items-center gap-1"
-                        >
-                          <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-                          <span>Salvar Alteração</span>
-                        </button>
-                      </div>
+                        );
+                      })}
                     </div>
                   )}
 
-                  {/* Add New App / Local Input Box */}
-                  {showNewAppInput && (
-                    <div className={`mt-2.5 p-3 rounded-2xl border border-[#FF6A1A]/50 ${surfaceSubtle} flex flex-col gap-2.5`}>
-                      <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-extrabold text-[#FF6A1A]">
-                          Adicionar Novo Aplicativo ou Estabelecimento
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowNewAppInput(false);
-                            setNewCustomAppName('');
-                          }}
-                          className={`p-1 rounded-lg ${mutedText} cursor-pointer`}
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-
-                      <div className="flex flex-wrap gap-1.5">
-                        {['🛵', '🍕', '🍔', '🍣', '📦', '🏪', '💊', '⚡'].map(emoji => (
-                          <button
-                            key={emoji}
-                            type="button"
-                            onClick={() => setNewCustomAppIcon(emoji)}
-                            className={`w-8 h-8 rounded-lg text-sm flex items-center justify-center cursor-pointer transition-all ${
-                              newCustomAppIcon === emoji
-                                ? 'bg-[#FF6A1A] text-black scale-105 font-bold'
-                                : `${isDark ? 'bg-transparent border border-neutral-800' : 'bg-transparent border border-slate-300'} hover:border-[#FF6A1A]`
-                            }`}
-                          >
-                            {emoji}
-                          </button>
-                        ))}
-                      </div>
-
-                      <div className="flex gap-2">
-                        <input
-                          type="text"
-                          value={newCustomAppName}
-                          onChange={e => setNewCustomAppName(e.target.value)}
-                          onKeyDown={e => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              handleCreateCustomApp();
-                            }
-                          }}
-                          placeholder="Ex: Pizzaria Central, Lalamove, Particular..."
-                          className={`flex-1 px-3 py-2 rounded-xl text-xs font-bold outline-none ${inputSurface}`}
-                        />
-                        <button
-                          type="button"
-                          onClick={handleCreateCustomApp}
-                          className="px-4 py-2 rounded-xl text-xs font-bold bg-[#FF6A1A] text-black cursor-pointer shrink-0 flex items-center gap-1"
-                        >
-                          <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-                          <span>Salvar</span>
-                        </button>
-                      </div>
-                    </div>
-                  )}
-                </div>
-
-                {/* TURNO SECTION (100% EDITABLE: SELECT, EDIT EXISTING, ADD NEW & DELETE) */}
-                <div>
-                  <div className="flex items-center justify-between gap-2 mb-2">
-                    <label className={`text-xs font-bold ${mutedText}`}>Turno (Editável)</label>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const nextEdit = !isEditingShifts;
-                        setIsEditingShifts(nextEdit);
-                        if (nextEdit) {
-                          const currentShiftObj = allShifts.find(s => s.id === selectedShift) || allShifts[0];
-                          if (currentShiftObj) {
-                            setEditingShiftId(currentShiftObj.id);
-                            setEditingShiftName(currentShiftObj.name);
-                          }
-                        } else {
-                          setEditingShiftId(null);
-                        }
-                      }}
-                      className={`text-[11px] font-bold flex items-center gap-1 px-2.5 py-1 rounded-lg cursor-pointer transition-colors ${
-                        isEditingShifts
-                          ? 'bg-[#FF6A1A] text-black'
-                          : `${surfaceSubtle} text-[#FF6A1A] hover:border-[#FF6A1A]`
-                      }`}
-                    >
-                      <Edit3 className="w-3 h-3" />
-                      <span>{isEditingShifts ? 'Concluir Edição' : 'Editar Turnos'}</span>
-                    </button>
-                  </div>
-
-                  <div className="flex flex-wrap gap-2">
-                    {allShifts.map(s => {
-                      const isSelected = selectedShift === s.id;
-                      const isBeingEdited = editingShiftId === s.id;
-                      return (
-                        <button
-                          key={s.id}
-                          type="button"
-                          onClick={() => {
-                            setSelectedShift(s.id);
-                            if (isEditingShifts) {
-                              setEditingShiftId(s.id);
-                              setEditingShiftName(s.name);
-                            }
-                          }}
-                          className={`px-3 py-2 rounded-xl text-xs font-bold cursor-pointer transition-colors flex items-center gap-1.5 ${
-                            isBeingEdited
-                              ? 'ring-2 ring-[#FF6A1A] bg-[#FF6A1A]/20 text-[#FF6A1A]'
-                              : isSelected
-                              ? 'bg-[#FF6A1A] text-black'
-                              : `${surfaceSubtle} hover:border-[#FF6A1A]/50`
-                          }`}
-                        >
-                          <span>{s.name}</span>
-                          {isEditingShifts && <Edit3 className="w-3 h-3 opacity-80" />}
-                        </button>
-                      );
-                    })}
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setShowNewShiftInput(prev => !prev);
-                        setEditingShiftId(null);
-                      }}
-                      className={`px-3 py-2 rounded-xl text-xs font-bold border border-[#FF6A1A] cursor-pointer transition-colors ${
-                        showNewShiftInput ? 'bg-[#FF6A1A] text-black' : 'text-[#FF6A1A] hover:bg-[#FF6A1A]/10'
-                      }`}
-                    >
-                      + Novo Turno
-                    </button>
-                  </div>
-
-                  {/* Inline Editor for Existing Shift */}
+                  {/* Inline Editor for Saved Shift Shortcut */}
                   {editingShiftId && (
                     <div className={`mt-2.5 p-3 rounded-2xl border border-[#FF6A1A]/50 ${surfaceSubtle} flex flex-col gap-2.5`}>
                       <div className="flex items-center justify-between">
                         <span className="text-[11px] font-extrabold text-[#FF6A1A]">
-                          Editar Nome / Horário do Turno
+                          Editar Atalho de Turno
                         </span>
                         <button
                           type="button"
@@ -18399,82 +18461,32 @@ export default function App() {
                           <X className="w-3.5 h-3.5" />
                         </button>
                       </div>
-                      <div className="flex gap-2">
-                        <input
-                          type="text"
-                          value={editingShiftName}
-                          onChange={e => setEditingShiftName(e.target.value)}
-                          onKeyDown={e => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              handleSaveEditedShift();
-                            }
-                          }}
-                          placeholder="Ex: Almoço (10h30-15h)"
-                          className={`flex-1 px-3 py-2 rounded-xl text-xs font-bold outline-none ${inputSurface}`}
-                        />
-                      </div>
+                      <input
+                        type="text"
+                        value={editingShiftName}
+                        onChange={e => setEditingShiftName(e.target.value)}
+                        onKeyDown={e => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            handleSaveEditedShift();
+                          }
+                        }}
+                        placeholder="Ex: Comercial (08h-18h)"
+                        className={`w-full px-3 py-2 rounded-xl text-xs font-bold outline-none ${inputSurface}`}
+                      />
                       <div className="flex items-center justify-between gap-2">
-                        {allShifts.length > 1 ? (
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteShift(editingShiftId)}
-                            className="px-3 py-1.5 rounded-xl text-[11px] font-bold bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 cursor-pointer flex items-center gap-1"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                            <span>Excluir Turno</span>
-                          </button>
-                        ) : (
-                          <span />
-                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteShift(editingShiftId)}
+                          className="px-3 py-1.5 rounded-xl text-[11px] font-bold bg-rose-500/15 text-rose-400 hover:bg-rose-500/25 cursor-pointer flex items-center gap-1"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          <span>Excluir</span>
+                        </button>
                         <button
                           type="button"
                           onClick={handleSaveEditedShift}
                           className="px-4 py-1.5 rounded-xl text-xs font-bold bg-[#FF6A1A] text-black cursor-pointer flex items-center gap-1"
-                        >
-                          <Check className="w-3.5 h-3.5 stroke-[2.5]" />
-                          <span>Salvar Turno</span>
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Add New Shift Input Box */}
-                  {showNewShiftInput && (
-                    <div className={`mt-2.5 p-3 rounded-2xl border border-[#FF6A1A]/50 ${surfaceSubtle} flex flex-col gap-2`}>
-                      <div className="flex items-center justify-between">
-                        <span className="text-[11px] font-extrabold text-[#FF6A1A]">
-                          Criar Novo Turno Personalizado
-                        </span>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setShowNewShiftInput(false);
-                            setNewCustomShiftName('');
-                          }}
-                          className={`p-1 rounded-lg ${mutedText} cursor-pointer`}
-                        >
-                          <X className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                      <div className="flex gap-2">
-                        <input
-                          type="text"
-                          value={newCustomShiftName}
-                          onChange={e => setNewCustomShiftName(e.target.value)}
-                          onKeyDown={e => {
-                            if (e.key === 'Enter') {
-                              e.preventDefault();
-                              handleCreateCustomShift();
-                            }
-                          }}
-                          placeholder="Ex: Comercial (08h-18h), Integral..."
-                          className={`flex-1 px-3 py-2 rounded-xl text-xs font-bold outline-none ${inputSurface}`}
-                        />
-                        <button
-                          type="button"
-                          onClick={handleCreateCustomShift}
-                          className="px-4 py-2 rounded-xl text-xs font-bold bg-[#FF6A1A] text-black cursor-pointer shrink-0 flex items-center gap-1"
                         >
                           <Check className="w-3.5 h-3.5 stroke-[2.5]" />
                           <span>Salvar</span>
@@ -18529,10 +18541,10 @@ export default function App() {
                   </div>
                   <div className="min-w-0">
                     <div className="flex items-center justify-between gap-1 mb-1">
-                      <label className={`text-xs font-bold truncate ${mutedText}`}>Faturamento (R$)</label>
+                      <label className={`text-xs font-bold truncate ${mutedText}`}>Valor (R$)</label>
                       <button
                         type="button"
-                        onClick={() => openQuickCalculator('Faturamento da Corrida (R$)', entryRev, val => setEntryRev(val))}
+                        onClick={() => openQuickCalculator('Valor da Receita (R$)', entryRev, val => setEntryRev(val))}
                         className="text-[11px] font-bold text-[#FF6A1A] hover:underline flex items-center gap-1 cursor-pointer shrink-0"
                         title="Abrir calculadora"
                       >
@@ -18551,17 +18563,17 @@ export default function App() {
                       />
                       <button
                         type="button"
-                        onClick={() => openQuickCalculator('Faturamento da Corrida (R$)', entryRev, val => setEntryRev(val))}
+                        onClick={() => openQuickCalculator('Valor da Receita (R$)', entryRev, val => setEntryRev(val))}
                         className={`px-2.5 rounded-xl border border-slate-700/60 hover:border-[#FF6A1A] hover:bg-[#FF6A1A]/10 text-[#FF6A1A] cursor-pointer transition-colors shrink-0 flex items-center justify-center ${surfaceSubtle}`}
-                        title="Calcular Faturamento"
-                        aria-label="Calcular Faturamento"
+                        title="Calcular Valor"
+                        aria-label="Calcular Valor"
                       >
                         <Calculator className="w-4 h-4" />
                       </button>
                     </div>
                   </div>
                   <div className="min-w-0">
-                    <label className={`block text-xs font-bold mb-1 ${mutedText}`}>Horas Trabalhadas</label>
+                    <label className={`block text-xs font-bold mb-1 ${mutedText}`}>Horas (opcional)</label>
                     <input
                       type="number"
                       step="0.5"
@@ -18575,7 +18587,8 @@ export default function App() {
               </div>
             ) : (
               <div className="flex flex-col gap-4">
-                {/* TIPO DE GASTO: MOTO OU CASA */}
+                {/* TIPO DE GASTO: MOTO OU CASA (oculto no modo rápido de abastecimento) */}
+                {!isQuickFuelModal && (
                 <div className="flex p-1 rounded-2xl bg-black/25 border border-slate-700/60">
                   <button
                     type="button"
@@ -18643,9 +18656,11 @@ export default function App() {
                     <span>Despesa da Casa</span>
                   </button>
                 </div>
+                )}
 
                 {expenseType === 'moto' ? (
                   <>
+                    {!isQuickFuelModal && (
                     <div>
                       <div className="flex items-center justify-between mb-2">
                         <label className={`text-xs font-bold ${mutedText}`}>Categoria da Moto</label>
@@ -18721,6 +18736,7 @@ export default function App() {
                         </div>
                       )}
                     </div>
+                    )}
 
                     {selectedCategory === 'combustivel' ? (
                       <div className="flex flex-col gap-3">
@@ -19126,7 +19142,7 @@ export default function App() {
                             type="text"
                             value={everydayHouseholdCategory}
                             onChange={e => setEverydayHouseholdCategory(e.target.value)}
-                            placeholder="Ou digite: Ex: Açougue, Hortifruti, Uber, Presente..."
+                            placeholder="Ou digite: Ex: Açougue, Hortifruti, Farmácia, Presente..."
                             className={`w-full px-3 py-2.5 rounded-xl text-sm font-bold outline-none ${inputSurface}`}
                           />
                         </div>
@@ -19430,6 +19446,23 @@ export default function App() {
               </div>
             )}
 
+            {(dbState.accounts || []).length > 0 && (
+              <div className="mt-4">
+                <AccountPickerField
+                  isDark={isDark}
+                  accounts={dbState.accounts || []}
+                  selectedAccountId={selectedAccountId}
+                  onChange={setSelectedAccountId}
+                  label={
+                    entryMode === 'ganho'
+                      ? 'Conta de Destino (onde entrou)'
+                      : 'Pago com qual conta?'
+                  }
+                  accent={entryMode === 'ganho' ? 'emerald' : 'orange'}
+                />
+              </div>
+            )}
+
             {entryModalFeedback && (
               <div className="mt-4 px-3.5 py-2.5 rounded-xl text-xs font-bold bg-[#FF6A1A]/15 border border-[#FF6A1A]/40 text-[#FF6A1A]">
                 {entryModalFeedback}
@@ -19441,7 +19474,11 @@ export default function App() {
               onClick={handleSaveEntryOrExpense}
               className="mt-5 w-full py-3.5 rounded-2xl bg-[#FF6A1A] text-black font-black text-sm hover:bg-[#ff7b33] transition-colors cursor-pointer"
             >
-              {editingEntryId !== null ? 'Salvar Alterações no Room DB' : 'Adicionar Registro'}
+              {isQuickFuelModal
+                ? 'Registrar Abastecimento'
+                : editingEntryId !== null
+                ? 'Salvar Alterações no Room DB'
+                : 'Adicionar Registro'}
             </button>
           </div>
         </div>
@@ -21292,7 +21329,7 @@ export default function App() {
                 </label>
                 <input
                   type="text"
-                  placeholder="Ex: Entrega agendada Loja X, Turno Domingo, etc."
+                  placeholder="Ex: Rota J&T Express, Pagamento quinzenal Flex..."
                   value={projectedDescription}
                   onChange={e => setProjectedDescription(e.target.value)}
                   className={`w-full px-3.5 py-2.5 rounded-xl text-sm font-bold outline-none ${inputSurface}`}
@@ -21300,11 +21337,11 @@ export default function App() {
                 {/* Sugestões Rápidas */}
                 <div className="flex items-center gap-1.5 flex-wrap mt-1.5">
                   {[
-                    'Entrega Agendada',
-                    'Turno Fim de Semana',
-                    'Frete Particular',
-                    'Fixo Semanal',
-                    'Meta do Dia',
+                    'Entregas Flex',
+                    'Rota J&T Express',
+                    'Rota Anjun',
+                    'Rota IMilLe',
+                    'Pagamento Quinzenal',
                   ].map(sug => (
                     <button
                       key={sug}
@@ -21352,7 +21389,7 @@ export default function App() {
                     <span>{isEditingProjectedChannels ? 'Concluir Edição' : 'Editar Origem'}</span>
                   </button>
                 </div>
-                <div className="grid grid-cols-4 gap-1.5">
+                <div className="grid grid-cols-1 gap-1.5">
                   {projectedChannels.map(app => {
                     const isSelected = projectedApp === app.id;
                     const isBeingEdited = isEditingProjectedChannels && editingProjectedChannelId === app.id;
@@ -21365,10 +21402,10 @@ export default function App() {
                           if (isEditingProjectedChannels) {
                             setEditingProjectedChannelId(app.id);
                             setEditingProjectedChannelName(app.name);
-                            setEditingProjectedChannelIcon(app.icon || '🛵');
+                            setEditingProjectedChannelIcon(app.icon || '📦');
                           }
                         }}
-                        className={`p-2 rounded-xl text-xs font-bold flex flex-col items-center justify-center gap-1 cursor-pointer border transition-all relative ${
+                        className={`px-3.5 py-2.5 rounded-xl text-xs sm:text-sm font-black flex items-center justify-center gap-2 cursor-pointer border transition-all relative ${
                           isBeingEdited
                             ? 'ring-2 ring-[#FF6A1A] bg-[#FF6A1A]/15 border-[#FF6A1A] text-[#FF6A1A]'
                             : isSelected
@@ -22313,8 +22350,13 @@ export default function App() {
                     sortedEntries.map(entry => {
                       const appInfo = allApps.find(
                         a => a.id === entry.app || a.name.toLowerCase() === (entry.app || '').toLowerCase()
-                      ) || { id: entry.app || 'outros', name: entry.app || 'Outros', icon: '🛵' };
-                      const shiftInfo = allShifts.find(s => s.id === entry.shift);
+                      ) || {
+                        id: entry.app || 'flex',
+                        name: entry.app === 'ajuste' ? 'Ajuste de Saldo' : (entry.app || 'Entregas Flex'),
+                        icon: entry.app === 'ajuste' ? '⚖️' : '📦',
+                      };
+                      const shiftLabel = resolveShiftLabel(entry.shift);
+                      const shiftInfo = shiftLabel ? { name: shiftLabel } : null;
                       const km = Number(entry.km || 0);
                       const hours = Number(entry.hours || 0);
 
@@ -22533,6 +22575,16 @@ export default function App() {
         onClose={() => setShowPackageRouteModal(false)}
         onSaveRoute={handleSavePackageRoute}
         onSaveRoutesBatch={handleSavePackageRoutesBatch}
+      />
+
+      {/* MODAL DE TRANSFERÊNCIA ENTRE CONTAS & CARTEIRAS */}
+      <AccountTransferModal
+        isOpen={showTransferModal}
+        isDark={isDark}
+        summary={accountsSummary}
+        initialFromId={transferInitialFromId}
+        onClose={() => setShowTransferModal(false)}
+        onConfirmTransfer={handleConfirmTransfer}
       />
     </div>
   );
