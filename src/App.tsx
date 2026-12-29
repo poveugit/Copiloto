@@ -1615,11 +1615,15 @@ export default function App() {
   const [financeAppFilter, setFinanceAppFilter] = useState<string>('all');
   const [financeSortOrder, setFinanceSortOrder] = useState<'date_desc' | 'val_desc' | 'val_asc'>('date_desc');
   const [dashboardSaldoMonth, setDashboardSaldoMonth] = useState<string>(() => todayStr().slice(0, 7));
+  const [showDashboardMonthPicker, setShowDashboardMonthPicker] = useState<boolean>(false);
+  const [dashboardPickerYear, setDashboardPickerYear] = useState<number>(() => new Date().getFullYear());
   const [isEditingCustomGoalInFinance, setIsEditingCustomGoalInFinance] = useState<boolean>(false);
   const [tempFinanceGoalTarget, setTempFinanceGoalTarget] = useState<number>(0);
   const [tempFinanceGoalDate, setTempFinanceGoalDate] = useState<string>(() => getDefaultFutureDate(20));
   const [selectedRaioXCategory, setSelectedRaioXCategory] = useState<string>('fuel');
+  const [hoveredRaioXCategory, setHoveredRaioXCategory] = useState<string | null>(null);
   const [showFormulaExplanation, setShowFormulaExplanation] = useState<boolean>(false);
+  const [showRevenueBaseControls, setShowRevenueBaseControls] = useState<boolean>(false);
   const [seasonalityFilter, setSeasonalityFilter] = useState<'3m' | '6m' | '12m' | 'ytd' | 'custom'>('6m');
   const [seasonalityCustomStart, setSeasonalityCustomStart] = useState<string>(() => {
     const d = new Date();
@@ -4768,6 +4772,7 @@ export default function App() {
   const [isEntryModeDedicated, setIsEntryModeDedicated] = useState<boolean>(false);
   const [isQuickFuelModal, setIsQuickFuelModal] = useState<boolean>(false);
   const [editingEntryId, setEditingEntryId] = useState<number | null>(null);
+  const [editingEntryIsCancelled, setEditingEntryIsCancelled] = useState<boolean>(false);
   const [selectedApp, setSelectedApp] = useState<string>('flex');
   const [selectedShift, setSelectedShift] = useState<string>('');
   const [selectedCategory, setSelectedCategory] = useState<string>(BASE_EXPENSE_CATEGORIES[0].id);
@@ -5430,6 +5435,7 @@ export default function App() {
 
   const openEditHistoryItem = (item: any, type: 'ganho' | 'gasto') => {
     setEditingEntryId(item.id);
+    setEditingEntryIsCancelled(Boolean(item.isCancelled));
     setEntryMode(type);
     setEntryDate(item.date || todayStr());
     setEntryModalFeedback(null);
@@ -5737,6 +5743,7 @@ export default function App() {
                     km: kmVal,
                     revenue: revVal,
                     hours: hrsVal,
+                    isCancelled: editingEntryIsCancelled,
                     ...(effectiveAccountId ? { accountId: effectiveAccountId } : { accountId: undefined }),
                   }
                 : e
@@ -5855,6 +5862,7 @@ export default function App() {
                     category: finalCategoryId,
                     amount: amountVal,
                     expenseType: expenseType,
+                    isCancelled: editingEntryIsCancelled,
                     description: expenseDescription.trim() || undefined,
                     householdExpenseId:
                       expenseType === 'casa' && !isEverydayHouse
@@ -5969,16 +5977,16 @@ export default function App() {
     setIsQuickFuelModal(false);
     setShowEntryModal(false);
     setEditingEntryId(null);
+    setEditingEntryIsCancelled(false);
     setSelectedHouseholdExpenseId('');
     setSelectedBikeExpenseId('');
     setShowNewHouseholdInModal(false);
     setNewHouseholdNameInModal('');
   };
 
-  // History Filters
-  const [historyTypeFilter, setHistoryTypeFilter] = useState<'all' | 'ganho' | 'gasto'>('all');
-  const [historySubFilter, setHistorySubFilter] = useState<string>('all');
-  const [historyStatusFilter, setHistoryStatusFilter] = useState<'all' | 'active' | 'cancelled'>('all');
+  // History Selection Menu State (filtros removidos: exibe tudo automaticamente)
+  const [selectedHistoryItem, setSelectedHistoryItem] = useState<{ id: number; type: 'ganho' | 'gasto' } | null>(null);
+  const [confirmDeleteHistoryItem, setConfirmDeleteHistoryItem] = useState<boolean>(false);
 
   const toggleEntryOrExpenseCancelled = (id: number, type: 'ganho' | 'gasto') => {
     let nextDb: LocalRoomDatabaseState = { ...dbState };
@@ -9289,801 +9297,659 @@ export default function App() {
               </div>
             )}
 
-            {/* HERO DO TOPO (MINIMALISTA SEM CARDS PESADOS): ODÔMETRO TOTAL + SALDO ATUAL DO MOTOBOY */}
-            <div className={`grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-stretch pb-6 border-b ${dividerBorder}`}>
-              {/* 1. ODÔMETRO TOTAL NO TOPO */}
-              <div className={`lg:col-span-7 flex flex-col justify-between pb-6 lg:pb-0 border-b lg:border-b-0 lg:border-r lg:pr-8 ${dividerBorder}`}>
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <div className={`text-[11px] sm:text-xs font-bold tracking-wider uppercase ${mutedText}`}>
-                    Odômetro Total · {dbState.fuelConfig.bikeModelName}
-                  </div>
-                  {activeShiftSession?.isActive && activeShiftSession.gpsEnabled !== false && (
-                    <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-lg text-[10px] font-black uppercase bg-transparent text-emerald-500 dark:text-emerald-400 border border-emerald-500/40">
-                      <Navigation className="w-3 h-3 animate-pulse" />
-                      <span>
-                        GPS em Tempo Real (+
-                        {(Number(activeShiftSession.gpsDistanceKm) || 0).toLocaleString('pt-BR', {
-                          minimumFractionDigits: 2,
-                          maximumFractionDigits: 2,
-                        })}{' '}
-                        km)
+            {/* PAINEL TOPO (COMPACTO & PREMIUM): HEADER COM SELETOR DE MÊS + 4 KPIs + BARRAS + CONTAS */}
+            {(() => {
+              const today = todayStr();
+              const [, todayM, todayD] = today.split('-').map(Number);
+              const todayMonthShort = (PT_BR_MONTH_NAMES[(todayM || 1) - 1] || '').slice(0, 3).toLowerCase();
+              const todayCompactLabel = `${String(todayD).padStart(2, '0')} ${todayMonthShort}`;
+              const currentYM = today.slice(0, 7);
+              const currentYearNum = Number(today.slice(0, 4));
+              const currentMonthNum = Number(today.slice(5, 7));
+
+              // Métricas de hoje
+              let todayRev = 0;
+              let todayEntriesCount = 0;
+              let todayKm = 0;
+              for (const e of dbState.entries) {
+                if (!e.isCancelled && e.date === today) {
+                  todayRev += Number(e.revenue) || 0;
+                  todayKm += Number(e.km) || 0;
+                  todayEntriesCount += 1;
+                }
+              }
+              let todayExp = 0;
+              let todayMotoExp = 0;
+              let todayHouseExp = 0;
+              let todayExpCount = 0;
+              for (const ex of dbState.expenses) {
+                if (!ex.isCancelled && ex.date === today) {
+                  const amt = Number(ex.amount) || 0;
+                  todayExp += amt;
+                  todayExpCount += 1;
+                  const isHouse =
+                    ex.expenseType === 'casa' ||
+                    Boolean(ex.householdExpenseId) ||
+                    Boolean(ex.isEverydayHousehold);
+                  if (isHouse) todayHouseExp += amt;
+                  else todayMotoExp += amt;
+                }
+              }
+              const todayLeftover = todayRev - todayExp;
+              const todayPositive = todayLeftover >= 0;
+              const dailyGoal = Math.max(0, Number(dbState.dailyGoal) || 0);
+              const dailyGoalPct =
+                dailyGoal > 0
+                  ? Math.min(100, Math.max(0, Math.round((todayRev / dailyGoal) * 100)))
+                  : 0;
+              const remainingDailyGoal = Math.max(0, dailyGoal - todayRev);
+
+              const expenseBreakdownLabel =
+                todayExpCount === 0
+                  ? 'Nenhum gasto'
+                  : todayHouseExp > 0 && todayMotoExp > 0
+                  ? `Moto ${fmtCurrencyExact(todayMotoExp)} · Casa ${fmtCurrencyExact(todayHouseExp)}`
+                  : todayHouseExp > 0
+                  ? 'Casa'
+                  : `${todayExpCount} ${todayExpCount === 1 ? 'gasto' : 'gastos'} moto`;
+
+              // Métricas do mês selecionado (Saldo líquido)
+              const activeSaldoMonth = /^\d{4}-\d{2}$/.test(dashboardSaldoMonth)
+                ? dashboardSaldoMonth
+                : currentYM;
+              const [saldoYearNum, saldoMonthNum] = activeSaldoMonth.split('-').map(Number);
+              const saldoMonthName = PT_BR_MONTH_NAMES[(saldoMonthNum || 1) - 1] || '';
+              const saldoMonthShort = saldoMonthName.slice(0, 3);
+              const isCurrentSaldoMonth = activeSaldoMonth === currentYM;
+
+              const shiftDashboardSaldoMonth = (delta: number) => {
+                const d = new Date(saldoYearNum, (saldoMonthNum || 1) - 1 + delta, 1);
+                setDashboardSaldoMonth(
+                  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
+                );
+              };
+
+              let curGross = 0;
+              let curExpenses = 0;
+              let curHouseExp = 0;
+              let curMotoExp = 0;
+              for (const e of dbState.entries) {
+                if (!e.isCancelled && e.date && e.date.startsWith(activeSaldoMonth)) {
+                  curGross += Number(e.revenue || 0);
+                }
+              }
+              for (const ex of dbState.expenses) {
+                if (!ex.isCancelled && ex.date && ex.date.startsWith(activeSaldoMonth)) {
+                  const amt = Number(ex.amount || 0);
+                  curExpenses += amt;
+                  const isHouse =
+                    ex.expenseType === 'casa' ||
+                    Boolean(ex.householdExpenseId) ||
+                    Boolean(ex.isEverydayHousehold);
+                  if (isHouse) curHouseExp += amt;
+                  else curMotoExp += amt;
+                }
+              }
+              const curBalance = curGross - curExpenses;
+              const isBalancePositive = curBalance >= 0;
+
+              // Faturamento previsto das entregas Flex (ainda pendentes de entrar no histórico)
+              const pendingProjectedAll: ProjectedRevenueItem[] = (
+                Array.isArray(dbState.projectedRevenues) ? dbState.projectedRevenues : []
+              ).filter(p => p && p.status === 'pending');
+              const flexPendingList = pendingProjectedAll.filter(
+                p =>
+                  (p.id && p.id.startsWith('proj_pkg_')) ||
+                  (p.app && p.app.toLowerCase().includes('flex')) ||
+                  (p.description && p.description.toLowerCase().includes('flex'))
+              );
+              const flexPendingAmount = flexPendingList.reduce(
+                (sum, p) => sum + computeProjectedRevenueBalance(p, today).remainingAmount,
+                0
+              );
+              const flexPendingCount = flexPendingList.length;
+              const futureBalance = curBalance + flexPendingAmount;
+              const isFutureBalancePositive = futureBalance >= 0;
+
+              // Quanto as despesas da Casa e da Moto correspondem ao faturamento futuro
+              const houseTotalForFuture = Math.max(
+                curHouseExp,
+                dashboardFinancialIntelligence.monthlyHouseholdCost || 0
+              );
+              const motoTotalForFuture =
+                curMotoExp + (dashboardFinancialIntelligence.monthlyBikeCostsTotal || 0);
+              const totalExpForFuture = houseTotalForFuture + motoTotalForFuture;
+              const housePctOfFuture =
+                flexPendingAmount > 0 ? Math.round((houseTotalForFuture / flexPendingAmount) * 100) : 0;
+              const motoPctOfFuture =
+                flexPendingAmount > 0 ? Math.round((motoTotalForFuture / flexPendingAmount) * 100) : 0;
+              const totalExpPctOfFuture =
+                flexPendingAmount > 0 ? Math.round((totalExpForFuture / flexPendingAmount) * 100) : 0;
+              const rawBarTotal = Math.max(flexPendingAmount, totalExpForFuture, 1);
+              const houseBarPct =
+                flexPendingAmount > 0 ? Math.min(100, (houseTotalForFuture / rawBarTotal) * 100) : 0;
+              const motoBarPct =
+                flexPendingAmount > 0
+                  ? Math.min(100 - houseBarPct, (motoTotalForFuture / rawBarTotal) * 100)
+                  : 0;
+
+              const monthlyObligations = dashboardFinancialIntelligence.totalMonthlyCostsAndReserves || 0;
+              const reserveProgress =
+                monthlyObligations > 0
+                  ? Math.min(100, Math.max(0, Math.round((curBalance / monthlyObligations) * 100)))
+                  : curBalance > 0
+                  ? 100
+                  : 0;
+
+              // Vencimentos de hoje (condicional)
+              const curDay = new Date().getDate();
+              const curMonthStr = today.slice(0, 7);
+              const rawHouseList: HouseholdExpenseItem[] = (
+                Array.isArray(dbState.householdExpenses)
+                  ? dbState.householdExpenses
+                  : DEFAULT_HOUSEHOLD_EXPENSES
+              )
+                .filter(h => isHouseholdExpenseVisibleInMonth(h, curMonthStr))
+                .map(h => resolveHouseholdExpenseForMonth(h, curMonthStr));
+              const pendingHouseDueToday = rawHouseList
+                .filter(h => h.isActive !== false)
+                .filter(h => {
+                  const { totalPaid } = getHouseholdExpenseMonthPayments(h, curMonthStr);
+                  return getExpenseDueInfo(h, totalPaid, curMonthStr).status === 'today';
+                });
+
+              const rawBikeList: BikeExpenseItem[] = (
+                Array.isArray(dbState.bikeExpenses)
+                  ? dbState.bikeExpenses
+                  : DEFAULT_BIKE_EXPENSES
+              )
+                .filter(b => isBikeExpenseVisibleInMonth(b, curMonthStr))
+                .map(b => resolveBikeExpenseForMonth(b, curMonthStr));
+              const pendingBikeDueToday = rawBikeList
+                .filter(b => b.isActive !== false)
+                .filter(b => {
+                  const { totalPaid } = getBikeExpenseMonthPayments(b, curMonthStr);
+                  return getExpenseDueInfo(b, totalPaid, curMonthStr).status === 'today';
+                });
+
+              const allPendingDueToday = [
+                ...pendingHouseDueToday.map(h => ({
+                  id: h.id,
+                  name: h.name,
+                  amount: Number(h.monthlyAmount) || Number(h.totalCost) || 0,
+                  icon: h.icon || '🏠',
+                  type: 'casa' as const,
+                })),
+                ...pendingBikeDueToday.map(b => ({
+                  id: b.id,
+                  name: b.name,
+                  amount: Number(b.monthlyAmount) || Number(b.totalCost) || 0,
+                  icon: b.icon || '🏍️',
+                  type: 'moto' as const,
+                })),
+              ];
+
+              const totalAmountDueToday = allPendingDueToday.reduce((sum, item) => sum + item.amount, 0);
+              const isBalanceSufficient = curBalance >= totalAmountDueToday && totalAmountDueToday > 0;
+              const sobraSaldo = curBalance - totalAmountDueToday;
+              const faltaCompletar = Math.max(0, totalAmountDueToday - Math.max(0, curBalance));
+              const coveragePct =
+                totalAmountDueToday > 0
+                  ? Math.min(100, Math.max(0, Math.round((Math.max(0, curBalance) / totalAmountDueToday) * 100)))
+                  : 0;
+              const firstPending = allPendingDueToday[0];
+
+              const subtleBorder = isDark ? 'border-white/[0.08]' : 'border-slate-200/80';
+              const tileBg = isDark ? 'bg-white/[0.025]' : 'bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]';
+              const trackBg = isDark ? 'bg-white/[0.07]' : 'bg-slate-200/70';
+
+              return (
+                <section className={`pb-5 border-b ${dividerBorder} space-y-3`}>
+                  {/* Linha 1: Cabeçalho enxuto + seletor flutuante de mês + Abastecer */}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-baseline gap-2 min-w-0">
+                      <h2 className={`text-[15px] font-semibold tracking-tight truncate ${primaryText}`}>
+                        Resumo
+                      </h2>
+                      <span className={`text-xs font-medium tabular-nums shrink-0 ${mutedText}`}>
+                        {todayCompactLabel}
                       </span>
-                    </span>
-                  )}
-                </div>
-                <div className="mt-2 flex items-baseline gap-2 sm:gap-3 flex-wrap">
-                  <AnimatedNumber
-                    value={totals.totalKm}
-                    formatter={v => {
-                      const hasFrac = Math.round(Math.abs(totals.totalKm || 0) * 100) % 100 !== 0;
-                      return v.toLocaleString('pt-BR', {
-                        minimumFractionDigits: hasFrac
-                          ? 2
-                          : activeShiftSession?.isActive && totals.liveShiftGpsKm > 0
-                          ? 1
-                          : 0,
-                        maximumFractionDigits: 2,
-                      });
-                    }}
-                    className={`text-4xl sm:text-6xl md:text-7xl font-black tracking-tight ${primaryText}`}
-                  />
-                  <span className="text-xs sm:text-sm font-extrabold text-[#FF6A1A] uppercase tracking-wider">
-                    KM Rodados
-                  </span>
-                </div>
-                <div className={`mt-1.5 sm:mt-2 text-xs sm:text-sm font-semibold ${mutedText}`}>
-                  Nível: <span className="text-[#FF6A1A] font-extrabold">{level.name}</span> · Próxima meta aos{' '}
-                  {level.end.toLocaleString('pt-BR')} km
-                </div>
-
-                {/* Road Progress Bar Animada */}
-                <div className="mt-5 sm:mt-6 pt-1 relative">
-                  <div className={`h-2 rounded-full overflow-hidden ${isDark ? 'bg-neutral-800' : 'bg-slate-200/80'}`}>
-                    <div
-                      className="h-full bg-gradient-to-r from-[#FF7B31] to-[#FF5000] rounded-full dashboard-progress-fill"
-                      style={{ width: `${level.pct}%` }}
-                    />
-                  </div>
-                  <div className={`flex justify-between text-[11px] sm:text-xs font-bold mt-2 tabular-nums ${mutedText}`}>
-                    <span>{level.start.toLocaleString('pt-BR')} km</span>
-                    <span className="text-[#FF6A1A]">
-                      <AnimatedNumber value={Math.round(level.pct)} formatter={v => `${Math.round(v)}% do nível`} />
-                    </span>
-                    <span className="text-[#FF6A1A]">{level.end.toLocaleString('pt-BR')} km</span>
-                  </div>
-                </div>
-
-                {/* RAIO-X OPERACIONAL DO ODÔMETRO: CUSTO REAL POR KM, AUTONOMIA & MARGEM LIMPA */}
-                <div className={`mt-5 sm:mt-6 pt-5 border-t ${dividerBorder}`}>
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
-                    <div className="flex items-center gap-2.5">
-                      <Gauge className="w-4 h-4 text-[#FF6A1A] shrink-0" />
-                      <div>
-                        <h3 className={`text-xs sm:text-sm font-black tracking-tight ${primaryText}`}>
-                          Custo Operacional & Autonomia da Moto
-                        </h3>
-                        <p className={`text-[10px] sm:text-[11px] font-medium ${mutedText}`}>
-                          Telemetria em tempo real baseada nos abastecimentos
-                        </p>
-                      </div>
                     </div>
 
-                    <div className="flex items-center gap-2 self-stretch sm:self-auto">
-                      {/* Botão de Abastecer (Sem fundo, borda fina e suave) */}
-                      <button
-                        type="button"
-                        onClick={openNewFuelModal}
-                        title="Registrar novo abastecimento com preço pago e litros"
-                        className="flex-1 sm:flex-initial px-3.5 py-2 rounded-xl text-xs font-bold transition-all bg-transparent border border-[#FF6A1A]/50 hover:border-[#FF6A1A] text-[#FF6A1A] flex items-center justify-center gap-1.5 active:scale-95 cursor-pointer shrink-0"
-                      >
-                        <Fuel className="w-3.5 h-3.5 stroke-[2.2]" />
-                        <span>+ Abastecer</span>
-                      </button>
-
-                      {/* Botão de Ver Detalhes do KM (Sem fundo, borda fina e suave) */}
-                      <button
-                        type="button"
-                        onClick={() => setShowOdometerCostDetails(prev => !prev)}
-                        className={`flex-1 sm:flex-initial px-3.5 py-2 rounded-xl text-xs font-bold bg-transparent border transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
-                          showOdometerCostDetails
-                            ? 'border-[#FF6A1A] text-[#FF6A1A]'
-                            : isDark
-                            ? 'border-slate-800 hover:border-slate-600 text-slate-200'
-                            : 'border-slate-300 hover:border-slate-400 text-slate-800'
-                        }`}
-                      >
-                        <span>{showOdometerCostDetails ? 'Ocultar Detalhes' : 'Ver Detalhes do KM'}</span>
-                        <ChevronDown className={`w-3.5 h-3.5 transition-transform duration-200 ${showOdometerCostDetails ? 'rotate-180' : ''}`} />
-                      </button>
-                    </div>
-                  </div>
-
-                  <div className="grid grid-cols-3 gap-2 sm:gap-3.5">
-                    {/* 1. Custo Real por KM (Sem fundo, borda fina e suave) */}
-                    <div className={`rounded-xl p-2.5 sm:p-3.5 min-w-0 bg-transparent border ${dividerBorder}`}>
-                      <div className={`text-[10px] sm:text-xs font-semibold truncate ${mutedText}`}>Custo Real / KM</div>
-                      <div className="text-xs sm:text-lg lg:text-xl font-black mt-1 tabular-nums text-amber-500 dark:text-amber-400 truncate">
-                        <AnimatedNumber
-                          value={financialIntelligence.fuelCostPerKm + financialIntelligence.baseMaintCostPerKm}
-                          formatter={v =>
-                            `R$ ${v.toLocaleString('pt-BR', {
-                              minimumFractionDigits: 2,
-                              maximumFractionDigits: 2,
-                            })}`
-                          }
-                        />
-                      </div>
-                      <div className={`text-[9px] sm:text-[11px] mt-0.5 truncate ${mutedText}`}>
-                        Gasolina + Peças
-                      </div>
-                    </div>
-
-                    {/* 2. Autonomia Baseada no Abastecimento Real (Sem fundo, borda fina e suave) */}
-                    <div className={`rounded-xl p-2.5 sm:p-3.5 min-w-0 bg-transparent border ${
-                      fuelTelemetry.hasLoggedFuel && fuelTelemetry.remainingAutonomyKm <= 35
-                        ? 'border-rose-500/40'
-                        : fuelTelemetry.hasLoggedFuel && fuelTelemetry.remainingAutonomyKm <= 70
-                        ? 'border-amber-500/40'
-                        : dividerBorder
-                    }`}>
-                      <div className="flex items-center justify-between gap-1">
-                        <div className={`text-[10px] sm:text-xs font-semibold truncate ${
-                          fuelTelemetry.hasLoggedFuel && fuelTelemetry.remainingAutonomyKm <= 35 ? 'text-rose-500 dark:text-rose-400 font-bold' : mutedText
-                        }`}>
-                          {fuelTelemetry.hasLoggedFuel ? 'Autonomia Restante' : 'Autonomia Tanque'}
-                        </div>
-                        {fuelTelemetry.hasLoggedFuel && (
-                          <span className={`text-[9px] font-bold px-1.5 py-0.2 rounded bg-transparent border ${
-                            fuelTelemetry.remainingAutonomyKm <= 35
-                              ? 'border-rose-500/40 text-rose-500 dark:text-rose-400 animate-pulse'
-                              : 'border-sky-500/30 text-sky-600 dark:text-sky-400'
-                          }`}>
-                            {fuelTelemetry.remainingAutonomyKm < 0
-                              ? 'Excedido'
-                              : fuelTelemetry.remainingAutonomyKm <= 35
-                              ? 'Reserva'
-                              : `${fuelTelemetry.fuelPercentage}%`}
-                          </span>
-                        )}
-                      </div>
-                      <div className={`text-xs sm:text-lg lg:text-xl font-black mt-1 tabular-nums truncate ${
-                        fuelTelemetry.hasLoggedFuel && fuelTelemetry.remainingAutonomyKm <= 35
-                          ? 'text-rose-500 dark:text-rose-400'
-                          : fuelTelemetry.hasLoggedFuel && fuelTelemetry.remainingAutonomyKm <= 70
-                          ? 'text-amber-500 dark:text-amber-400'
-                          : 'text-sky-600 dark:text-sky-400'
-                      }`}>
-                        <AnimatedNumber
-                          value={fuelTelemetry.remainingAutonomyKm}
-                          formatter={v => {
-                            const hasFrac = Math.round(Math.abs(fuelTelemetry.remainingAutonomyKm || 0) * 10) % 10 !== 0;
-                            const normalized = Math.abs(v) < 0.05 ? 0 : v;
-                            return normalized.toLocaleString('pt-BR', {
-                              minimumFractionDigits: hasFrac ? 1 : 0,
-                              maximumFractionDigits: 1,
-                            });
-                          }}
-                        />{' '}
-                        <span className="text-[10px] sm:text-xs font-bold">km</span>
-                      </div>
-                      <div className={`text-[9px] sm:text-[11px] mt-0.5 truncate ${mutedText}`}>
-                        {fuelTelemetry.hasLoggedFuel
-                          ? `${fuelTelemetry.liters}L abastecidos (${fuelTelemetry.kmSinceFuel} km rodados)`
-                          : `Tanque padrão ${fuelTelemetry.liters}L`}
-                      </div>
-                    </div>
-
-                    {/* 3. Margem Limpa por KM (Sem fundo, borda fina e suave) */}
-                    {(() => {
-                      const totalCostKm = financialIntelligence.fuelCostPerKm + financialIntelligence.baseMaintCostPerKm;
-                      const grossKm = totals.ridesKm > 0 ? totals.totalRevenue / totals.ridesKm : (progressAnalytics.grossPerKm > 0 ? progressAnalytics.grossPerKm : 0);
-                      const netKm = grossKm > 0 ? Math.max(0, grossKm - totalCostKm) : 0;
-                      return (
-                        <div className={`rounded-xl p-2.5 sm:p-3.5 min-w-0 bg-transparent border ${dividerBorder}`}>
-                          <div className={`text-[10px] sm:text-xs font-semibold truncate ${netKm > 0 ? 'text-emerald-600 dark:text-emerald-400' : mutedText}`}>
-                            Lucro Limpo / KM
-                          </div>
-                          <div className={`text-xs sm:text-lg lg:text-xl font-black mt-1 tabular-nums truncate ${
-                            netKm > 0 ? 'text-emerald-600 dark:text-emerald-400' : mutedText
-                          }`}>
-                            {netKm > 0 ? (
-                              <AnimatedNumber
-                                value={netKm}
-                                formatter={v =>
-                                  `+ R$ ${v.toLocaleString('pt-BR', {
-                                    minimumFractionDigits: 2,
-                                    maximumFractionDigits: 2,
-                                  })}`
-                                }
-                              />
-                            ) : (
-                              '—'
-                            )}
-                          </div>
-                          <div className={`text-[9px] sm:text-[11px] mt-0.5 truncate ${mutedText}`}>
-                            {netKm > 0 ? 'Livre no bolso' : 'Sem corridas'}
-                          </div>
-                        </div>
-                      );
-                    })()}
-                  </div>
-
-                  {/* Detalhamento Expansível do Custo Operacional e Telemetria de Combustível (Minimalista sem fundo) */}
-                  {showOdometerCostDetails && (
-                    <div className={`mt-4 pt-4 border-t ${dividerBorder} text-xs space-y-3`}>
-                      <div className={`flex items-center justify-between font-bold pb-2 border-b ${dividerBorder} flex-wrap gap-2`}>
-                        <span className={`flex items-center gap-2 text-xs sm:text-sm font-black ${primaryText}`}>
-                          <Fuel className="w-4 h-4 text-[#FF6A1A]" />
-                          <span>Telemetria do Combustível & Custo ({dbState.fuelConfig.bikeModelName})</span>
-                        </span>
-                        <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {/* Seletor minimalista de mês com popover flutuante */}
+                      <div className="relative">
+                        <div
+                          className={`inline-flex items-center h-8 rounded-lg border ${subtleBorder} ${
+                            isDark ? 'bg-white/[0.03]' : 'bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]'
+                          }`}
+                        >
                           <button
                             type="button"
-                            onClick={openNewFuelModal}
-                            className="text-xs font-black text-[#FF6A1A] hover:underline cursor-pointer flex items-center gap-1 bg-transparent"
+                            onClick={() => shiftDashboardSaldoMonth(-1)}
+                            className={`h-full px-1.5 rounded-l-lg flex items-center justify-center transition-colors cursor-pointer bg-transparent ${mutedText} hover:text-[#FF6A1A]`}
+                            aria-label="Mês anterior"
+                            title="Mês anterior"
                           >
-                            + Abastecer Agora
+                            <ChevronRight className="w-3.5 h-3.5 rotate-180" />
                           </button>
-                          <span className={mutedText}>·</span>
+
                           <button
                             type="button"
                             onClick={() => {
-                              setActiveTab('maintenance');
-                              startEditFuelCard();
+                              setDashboardPickerYear(saldoYearNum);
+                              setShowDashboardMonthPicker(prev => !prev);
                             }}
-                            className={`text-xs font-bold ${secondaryText} hover:text-[#FF6A1A] hover:underline cursor-pointer bg-transparent`}
+                            className={`h-full px-2 flex items-center gap-1 text-xs font-medium tracking-tight tabular-nums whitespace-nowrap transition-colors cursor-pointer bg-transparent ${primaryText} ${
+                              isDark ? 'hover:bg-white/[0.05]' : 'hover:bg-slate-50'
+                            }`}
+                            aria-expanded={showDashboardMonthPicker}
+                            aria-haspopup="dialog"
+                            title="Escolher mês"
                           >
-                            Configurar Moto →
+                            <span>{saldoMonthShort} {saldoYearNum}</span>
+                            <ChevronDown
+                              className={`w-3 h-3 transition-transform opacity-60 ${
+                                showDashboardMonthPicker ? 'rotate-180' : ''
+                              }`}
+                            />
                           </button>
-                        </div>
-                      </div>
 
-                      {/* Grid de estatísticas minimalista (sem fundo, apenas borda fina e suave) */}
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5 pt-1">
-                        <div className={`p-2.5 sm:p-3 rounded-xl bg-transparent border ${dividerBorder}`}>
-                          <div className={`text-[10px] font-bold uppercase tracking-wider ${mutedText}`}>
-                            Consumo Médio
-                          </div>
-                          <div className={`text-xs sm:text-sm font-black mt-1 tabular-nums ${primaryText}`}>
-                            {financialIntelligence.kmPerLiter} km/L
-                          </div>
-                          {fuelTelemetry.hasLoggedFuel &&
-                            fuelTelemetry.remainingAutonomyKm < 0 &&
-                            fuelTelemetry.realKmPerLiter !== null && (
-                              <div className="text-[10px] font-bold text-emerald-600 dark:text-emerald-400 mt-0.5 tabular-nums">
-                                Real atual: {fuelTelemetry.realKmPerLiter.toLocaleString('pt-BR')} km/L
-                              </div>
-                            )}
-                        </div>
-
-                        <div className={`p-2.5 sm:p-3 rounded-xl bg-transparent border ${dividerBorder}`}>
-                          <div className={`text-[10px] font-bold uppercase tracking-wider ${mutedText}`}>
-                            Preço Gasolina
-                          </div>
-                          <div className={`text-xs sm:text-sm font-black mt-1 tabular-nums ${primaryText}`}>
-                            {fmtCurrencyExact(fuelTelemetry.pricePerL)}/L
-                          </div>
-                        </div>
-
-                        <div className={`p-2.5 sm:p-3 rounded-xl bg-transparent border ${dividerBorder}`}>
-                          <div className="text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
-                            Combustível / KM
-                          </div>
-                          <div className="text-xs sm:text-sm font-black mt-1 text-amber-600 dark:text-amber-400 tabular-nums">
-                            {fmtCurrencyExact(financialIntelligence.fuelCostPerKm)}/km
-                          </div>
-                        </div>
-
-                        <div className={`p-2.5 sm:p-3 rounded-xl bg-transparent border ${dividerBorder}`}>
-                          <div className="text-[10px] font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400">
-                            Desgaste Peças / KM
-                          </div>
-                          <div className="text-xs sm:text-sm font-black mt-1 text-amber-600 dark:text-amber-400 tabular-nums">
-                            {fmtCurrencyExact(financialIntelligence.baseMaintCostPerKm)}/km
-                          </div>
-                        </div>
-
-                        <div className={`p-2.5 sm:p-3 rounded-xl bg-transparent border ${dividerBorder}`}>
-                          <div className="text-[10px] font-bold uppercase tracking-wider text-sky-600 dark:text-sky-400">
-                            Último Abastecimento
-                          </div>
-                          <div className="text-xs sm:text-sm font-black mt-1 text-sky-600 dark:text-sky-400 tabular-nums truncate">
-                            {fuelTelemetry.fuelDate
-                              ? `${fuelTelemetry.fuelDate.split('-').reverse().join('/')} (${fuelTelemetry.liters}L)`
-                              : `Padrão (${fuelTelemetry.liters}L)`}
-                          </div>
-                        </div>
-
-                        <div className={`p-2.5 sm:p-3 rounded-xl bg-transparent border ${dividerBorder}`}>
-                          <div className="text-[10px] font-bold uppercase tracking-wider text-sky-600 dark:text-sky-400">
-                            Valor Pago
-                          </div>
-                          <div className="text-xs sm:text-sm font-black mt-1 text-sky-600 dark:text-sky-400 tabular-nums">
-                            {fmtCurrencyExact(fuelTelemetry.amountPaid)}
-                          </div>
-                        </div>
-
-                        <div className={`p-2.5 sm:p-3 rounded-xl bg-transparent border ${dividerBorder}`}>
-                          <div className={`text-[10px] font-bold uppercase tracking-wider ${mutedText}`}>
-                            KM Rodados no Tanque
-                          </div>
-                          <div className={`text-xs sm:text-sm font-black mt-1 tabular-nums ${primaryText}`}>
-                            {fuelTelemetry.kmSinceFuel} km
-                          </div>
-                        </div>
-
-                        <div className={`p-2.5 sm:p-3 rounded-xl bg-transparent border ${
-                          fuelTelemetry.remainingAutonomyKm <= 35
-                            ? 'border-rose-500/40'
-                            : 'border-emerald-500/40'
-                        }`}>
-                          <div className={`text-[10px] font-bold uppercase tracking-wider ${
-                            fuelTelemetry.remainingAutonomyKm <= 35 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'
-                          }`}>
-                            Autonomia Restante
-                          </div>
-                          <div className={`text-xs sm:text-sm font-black mt-1 tabular-nums ${
-                            fuelTelemetry.remainingAutonomyKm <= 35 ? 'text-rose-600 dark:text-rose-400' : 'text-emerald-600 dark:text-emerald-400'
-                          }`}>
-                            {fuelTelemetry.remainingAutonomyKm} km ({fuelTelemetry.fuelPercentage}%)
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {/* 2. SALDO ATUAL DO MOTOBOY (MINIMALISTA SEM CARD DE FUNDO) */}
-              {(() => {
-                const currentYM = todayStr().slice(0, 7);
-                const activeSaldoMonth = /^\d{4}-\d{2}$/.test(dashboardSaldoMonth)
-                  ? dashboardSaldoMonth
-                  : currentYM;
-                const [saldoYearNum, saldoMonthNum] = activeSaldoMonth.split('-').map(Number);
-                const saldoMonthName = PT_BR_MONTH_NAMES[(saldoMonthNum || 1) - 1] || '';
-                const saldoMonthFullLabel = `${saldoMonthName} de ${saldoYearNum}`;
-                const isCurrentSaldoMonth = activeSaldoMonth === currentYM;
-
-                const shiftDashboardSaldoMonth = (delta: number) => {
-                  const d = new Date(saldoYearNum, (saldoMonthNum || 1) - 1 + delta, 1);
-                  setDashboardSaldoMonth(
-                    `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`
-                  );
-                };
-
-                let curGross = 0;
-                let curExpenses = 0;
-
-                dbState.entries.forEach(e => {
-                  if (!e.isCancelled && e.date && e.date.startsWith(activeSaldoMonth)) {
-                    curGross += Number(e.revenue || 0);
-                  }
-                });
-                dbState.expenses.forEach(ex => {
-                  if (!ex.isCancelled && ex.date && ex.date.startsWith(activeSaldoMonth)) {
-                    curExpenses += Number(ex.amount || 0);
-                  }
-                });
-
-                const curBalance = curGross - curExpenses;
-                const isPositive = curBalance >= 0;
-                const monthlyObligations = dashboardFinancialIntelligence.totalMonthlyCostsAndReserves || 0;
-                const reserveProgress =
-                  monthlyObligations > 0
-                    ? Math.min(100, Math.max(0, Math.round((curBalance / monthlyObligations) * 100)))
-                    : curBalance > 0
-                    ? 100
-                    : 0;
-
-                const periodSubtitle = `Livre em ${saldoMonthFullLabel}`;
-                const periodSaldoLabel = `Saldo Líquido · ${saldoMonthFullLabel}`;
-                const entriesScopeLabel = isCurrentSaldoMonth
-                  ? 'Corridas do mês'
-                  : `Corridas de ${saldoMonthName}`;
-
-                return (
-                  <div className="lg:col-span-5 flex flex-col justify-between">
-                    <div>
-                      {/* Header do Saldo com Seletor Simples de Mês (Minimalista) */}
-                      <div className={`flex items-center justify-between gap-2 flex-wrap pb-3 mb-3 border-b ${dividerBorder}`}>
-                        <div className="flex items-center gap-2 min-w-0">
-                          <Wallet className={`w-5 h-5 shrink-0 ${
-                            isPositive ? 'text-emerald-500 dark:text-emerald-400' : 'text-rose-500 dark:text-rose-400'
-                          }`} />
-                          <div className="min-w-0">
-                            <span className={`text-xs sm:text-sm font-black tracking-tight flex items-center gap-1.5 ${primaryText}`}>
-                              <span>Saldo Atual do Motoboy</span>
-                            </span>
-                            <p className={`text-[10px] font-semibold truncate ${mutedText}`}>
-                              {periodSubtitle}
-                            </p>
-                          </div>
-                        </div>
-
-                        {/* Modo Simples: apenas o mês selecionado e botões laterais para troca rápida */}
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <div className={`flex items-center rounded-xl bg-transparent border ${dividerBorder}`}>
-                            <button
-                              type="button"
-                              onClick={() => shiftDashboardSaldoMonth(-1)}
-                              className={`p-1.5 sm:px-2 sm:py-1.5 rounded-l-xl transition-colors cursor-pointer bg-transparent ${mutedText} hover:text-[#FF6A1A] active:scale-95`}
-                              title="Mês anterior"
-                              aria-label="Mês anterior"
-                            >
-                              <ChevronRight className="w-3.5 h-3.5 rotate-180" />
-                            </button>
-
-                            <div
-                              className={`px-2 sm:px-2.5 py-1 text-[11px] font-black tracking-tight flex items-center gap-1.5 select-none whitespace-nowrap border-x ${dividerBorder} ${primaryText}`}
-                            >
-                              <Calendar className="w-3 h-3 text-[#FF6A1A] shrink-0" />
-                              <span>
-                                {saldoMonthName} {saldoYearNum}
-                              </span>
-                            </div>
-
-                            <button
-                              type="button"
-                              onClick={() => shiftDashboardSaldoMonth(1)}
-                              className={`p-1.5 sm:px-2 sm:py-1.5 rounded-r-xl transition-colors cursor-pointer bg-transparent ${mutedText} hover:text-[#FF6A1A] active:scale-95`}
-                              title="Próximo mês"
-                              aria-label="Próximo mês"
-                            >
-                              <ChevronRight className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-
-                          {!isCurrentSaldoMonth && (
-                            <button
-                              type="button"
-                              onClick={() => setDashboardSaldoMonth(currentYM)}
-                              className="px-2 py-1 rounded-xl text-[10px] font-black bg-transparent text-[#FF6A1A] border border-[#FF6A1A]/40 hover:border-[#FF6A1A] transition-colors cursor-pointer active:scale-95 whitespace-nowrap"
-                              title="Voltar para o mês atual"
-                            >
-                              Mês atual
-                            </button>
-                          )}
-                        </div>
-                      </div>
-
-                      {/* Saldo Principal em Destaque */}
-                      <div className="mt-1">
-                        <div className="flex items-center justify-between gap-2 flex-wrap">
-                          <span className={`text-[11px] font-bold uppercase tracking-wider ${mutedText}`}>
-                            {periodSaldoLabel}
-                          </span>
                           <button
                             type="button"
-                            onClick={() => handleOpenAdjustBalance(curBalance)}
-                            className="px-2.5 py-1 rounded-xl text-[11px] font-bold bg-transparent text-[#FF6A1A] border border-[#FF6A1A]/40 hover:border-[#FF6A1A] transition-colors cursor-pointer flex items-center gap-1 active:scale-95"
-                            title="Ajustar Saldo Atual e Gerar Transação Automática"
+                            onClick={() => shiftDashboardSaldoMonth(1)}
+                            className={`h-full px-1.5 rounded-r-lg flex items-center justify-center transition-colors cursor-pointer bg-transparent ${mutedText} hover:text-[#FF6A1A]`}
+                            aria-label="Próximo mês"
+                            title="Próximo mês"
                           >
-                            <SlidersHorizontal className="w-3.5 h-3.5" />
-                            <span>Ajustar Saldo</span>
+                            <ChevronRight className="w-3.5 h-3.5" />
                           </button>
                         </div>
 
-                        <div className="mt-1 flex items-baseline gap-2 flex-wrap">
-                          <AnimatedNumber
-                            value={curBalance}
-                            formatter={fmtCurrencyExact}
-                            className={`text-3xl min-[380px]:text-4xl sm:text-5xl lg:text-6xl font-black tracking-tight ${
-                              isPositive ? 'text-emerald-500 dark:text-emerald-400' : 'text-rose-500 dark:text-rose-400'
+                        {showDashboardMonthPicker && (
+                          <>
+                            <div
+                              className="fixed inset-0 z-40"
+                              onClick={() => setShowDashboardMonthPicker(false)}
+                              aria-hidden="true"
+                            />
+                            <div
+                              role="dialog"
+                              aria-label="Selecionar mês"
+                              className={`absolute right-0 mt-2 w-[244px] rounded-2xl border p-3 z-50 backdrop-blur-xl ${
+                                isDark
+                                  ? 'bg-[#14161a]/95 border-white/[0.1] shadow-[0_20px_50px_rgba(0,0,0,0.65)]'
+                                  : 'bg-white/95 border-slate-200/90 shadow-[0_20px_50px_rgba(15,23,42,0.14)]'
+                              }`}
+                            >
+                              <div className="flex items-center justify-between mb-2.5 px-0.5">
+                                <button
+                                  type="button"
+                                  onClick={() => setDashboardPickerYear(y => y - 1)}
+                                  className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer bg-transparent ${mutedText} ${
+                                    isDark ? 'hover:bg-white/[0.06] hover:text-white' : 'hover:bg-slate-100 hover:text-slate-900'
+                                  }`}
+                                  aria-label="Ano anterior"
+                                >
+                                  <ChevronRight className="w-3.5 h-3.5 rotate-180" />
+                                </button>
+                                <span className={`text-xs font-semibold tabular-nums ${primaryText}`}>
+                                  {dashboardPickerYear}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => setDashboardPickerYear(y => y + 1)}
+                                  className={`w-7 h-7 rounded-lg flex items-center justify-center transition-colors cursor-pointer bg-transparent ${mutedText} ${
+                                    isDark ? 'hover:bg-white/[0.06] hover:text-white' : 'hover:bg-slate-100 hover:text-slate-900'
+                                  }`}
+                                  aria-label="Próximo ano"
+                                >
+                                  <ChevronRight className="w-3.5 h-3.5" />
+                                </button>
+                              </div>
+
+                              <div className="grid grid-cols-3 gap-1">
+                                {PT_BR_MONTH_NAMES.map((mName, idx) => {
+                                  const mNum = idx + 1;
+                                  const ym = `${dashboardPickerYear}-${String(mNum).padStart(2, '0')}`;
+                                  const isSelected = ym === activeSaldoMonth;
+                                  const isNow = dashboardPickerYear === currentYearNum && mNum === currentMonthNum;
+                                  return (
+                                    <button
+                                      key={ym}
+                                      type="button"
+                                      onClick={() => {
+                                        setDashboardSaldoMonth(ym);
+                                        setShowDashboardMonthPicker(false);
+                                      }}
+                                      className={`relative h-8 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+                                        isSelected
+                                          ? 'bg-[#FF6A1A] text-white shadow-sm'
+                                          : isDark
+                                          ? 'text-neutral-300 hover:bg-white/[0.06] hover:text-white'
+                                          : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+                                      }`}
+                                    >
+                                      {mName.slice(0, 3)}
+                                      {isNow && !isSelected && (
+                                        <span className="absolute bottom-1 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-[#FF6A1A]" />
+                                      )}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+
+                              {!isCurrentSaldoMonth && (
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setDashboardSaldoMonth(currentYM);
+                                    setShowDashboardMonthPicker(false);
+                                  }}
+                                  className={`mt-2.5 pt-2 border-t ${subtleBorder} w-full text-center text-[11px] font-medium text-[#FF6A1A] hover:opacity-80 transition-opacity cursor-pointer bg-transparent`}
+                                >
+                                  Voltar para mês atual
+                                </button>
+                              )}
+                            </div>
+                          </>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={openNewFuelModal}
+                        title="Registrar abastecimento rápido"
+                        className={`h-8 px-2.5 rounded-lg text-xs font-medium transition-colors flex items-center gap-1.5 cursor-pointer shrink-0 active:scale-[0.98] ${
+                          isDark
+                            ? 'bg-[#FF6A1A]/12 text-[#FF8A4C] border border-[#FF6A1A]/25 hover:bg-[#FF6A1A]/20'
+                            : 'bg-[#FF6A1A]/10 text-[#E05308] border border-[#FF6A1A]/20 hover:bg-[#FF6A1A]/15'
+                        }`}
+                      >
+                        <Fuel className="w-3.5 h-3.5 stroke-[2]" />
+                        <span className="hidden xs:inline">Abastecer</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Linha 2: Grid compacto de 4 KPIs (sem cartões gigantes) */}
+                  <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+                    {/* 1. Sobrou hoje */}
+                    <div
+                      className={`rounded-xl border p-3 sm:p-3.5 min-w-0 transition-colors ${
+                        todayPositive
+                          ? isDark
+                            ? 'bg-emerald-500/[0.06] border-emerald-500/20'
+                            : 'bg-emerald-50/70 border-emerald-200/70'
+                          : isDark
+                          ? 'bg-rose-500/[0.06] border-rose-500/20'
+                          : 'bg-rose-50/70 border-rose-200/70'
+                      }`}
+                    >
+                      <div className={`text-[11px] font-medium truncate ${mutedText}`}>
+                        Sobrou hoje
+                      </div>
+                      <div
+                        className={`mt-1 text-lg sm:text-[21px] font-semibold tracking-tight tabular-nums truncate ${
+                          todayPositive
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        <AnimatedNumber value={todayLeftover} formatter={fmtCurrencyExact} />
+                      </div>
+                      <div className={`mt-0.5 text-[11px] truncate tabular-nums ${mutedText}`}>
+                        {todayRev > 0
+                          ? `${Math.round((todayLeftover / todayRev) * 100)}% livre`
+                          : 'Ganhos − gastos'}
+                      </div>
+                    </div>
+
+                    {/* 2. Ganhos hoje */}
+                    <div className={`rounded-xl border p-3 sm:p-3.5 min-w-0 ${subtleBorder} ${tileBg}`}>
+                      <div className={`text-[11px] font-medium truncate ${mutedText}`}>
+                        Ganhos hoje
+                      </div>
+                      <div className="mt-1 text-lg sm:text-[21px] font-semibold tracking-tight tabular-nums truncate text-emerald-600 dark:text-emerald-400">
+                        <AnimatedNumber value={todayRev} formatter={fmtCurrencyExact} />
+                      </div>
+                      <div className={`mt-0.5 text-[11px] truncate tabular-nums ${mutedText}`}>
+                        {todayEntriesCount === 0
+                          ? 'Sem registros'
+                          : `${todayEntriesCount} reg.${todayKm > 0 ? ` · ${todayKm.toLocaleString('pt-BR')} km` : ''}`}
+                      </div>
+                    </div>
+
+                    {/* 3. Gastos hoje */}
+                    <div className={`rounded-xl border p-3 sm:p-3.5 min-w-0 ${subtleBorder} ${tileBg}`}>
+                      <div className={`text-[11px] font-medium truncate ${mutedText}`}>
+                        Gastos hoje
+                      </div>
+                      <div className="mt-1 text-lg sm:text-[21px] font-semibold tracking-tight tabular-nums truncate text-rose-600 dark:text-rose-400">
+                        <AnimatedNumber value={todayExp} formatter={fmtCurrencyExact} />
+                      </div>
+                      <div className={`mt-0.5 text-[11px] truncate tabular-nums ${mutedText}`}>
+                        {expenseBreakdownLabel}
+                      </div>
+                    </div>
+
+                    {/* 4. Saldo líquido do mês (sem título pesado e sem botão ajustar saldo) */}
+                    <div className={`rounded-xl border p-3 sm:p-3.5 min-w-0 ${subtleBorder} ${tileBg}`}>
+                      <div className={`text-[11px] font-medium truncate ${mutedText}`}>
+                        Saldo líquido · {saldoMonthShort}
+                      </div>
+                      <div
+                        className={`mt-1 text-lg sm:text-[21px] font-semibold tracking-tight tabular-nums truncate ${
+                          isBalancePositive
+                            ? primaryText
+                            : 'text-rose-600 dark:text-rose-400'
+                        }`}
+                      >
+                        <AnimatedNumber value={curBalance} formatter={fmtCurrencyExact} />
+                      </div>
+                      <div className={`mt-0.5 text-[11px] truncate tabular-nums ${mutedText}`}>
+                        +{fmtCurrencyExact(curGross)} · −{fmtCurrencyExact(curExpenses)}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Card compacto: Faturamento Previsto Flex, Balanço Futuro e % Casa/Moto */}
+                  <div
+                    className={`rounded-xl border p-3 sm:p-3.5 grid grid-cols-1 md:grid-cols-12 gap-3 items-center ${
+                      isDark
+                        ? 'bg-sky-500/[0.05] border-sky-500/20'
+                        : 'bg-sky-50/60 border-sky-200/80'
+                    }`}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProjectedScopeMode('all');
+                        setBillingSubTab('projecao');
+                        setActiveTab('billing');
+                      }}
+                      className="md:col-span-5 text-left cursor-pointer bg-transparent min-w-0 group"
+                      title="Ver previsões das entregas Flex em Finanças"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className={`text-[11px] font-medium flex items-center gap-1.5 ${mutedText}`}>
+                          <Sparkles className="w-3.5 h-3.5 text-sky-500 dark:text-sky-400 shrink-0" />
+                          <span>
+                            Faturamento previsto Flex
+                            {flexPendingCount > 0 ? ` · ${flexPendingCount} ${flexPendingCount === 1 ? 'rota' : 'rotas'}` : ''}
+                          </span>
+                        </span>
+                        <ArrowRight className="w-3.5 h-3.5 text-sky-500/70 group-hover:translate-x-0.5 transition-transform shrink-0 md:hidden" />
+                      </div>
+                      <div className="mt-1 text-lg sm:text-[20px] font-semibold tracking-tight tabular-nums text-sky-600 dark:text-sky-400 truncate">
+                        <AnimatedNumber value={flexPendingAmount} formatter={fmtCurrencyExact} />
+                      </div>
+                      <div className={`mt-0.5 text-[11px] tabular-nums truncate ${mutedText}`}>
+                        {flexPendingCount > 0 ? (
+                          <>
+                            Balanço futuro:{' '}
+                            <strong
+                              className={`font-semibold ${
+                                isFutureBalancePositive
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-rose-600 dark:text-rose-400'
+                              }`}
+                            >
+                              {fmtCurrencyExact(futureBalance)}
+                            </strong>
+                          </>
+                        ) : (
+                          'Nenhuma rota Flex pendente'
+                        )}
+                      </div>
+                    </button>
+
+                    <div
+                      className={`md:col-span-7 md:pl-4 pt-2.5 md:pt-0 border-t md:border-t-0 md:border-l min-w-0 ${
+                        isDark ? 'border-sky-500/15' : 'border-sky-200/80'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[11px] mb-1.5">
+                        <span className={`font-medium truncate ${secondaryText}`}>
+                          Despesas (Casa + Moto) sobre o futuro
+                        </span>
+                        <span
+                          className={`font-semibold tabular-nums whitespace-nowrap ${
+                            flexPendingAmount <= 0
+                              ? mutedText
+                              : totalExpPctOfFuture > 100
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : totalExpPctOfFuture >= 80
+                              ? 'text-amber-500'
+                              : 'text-emerald-600 dark:text-emerald-400'
+                          }`}
+                        >
+                          {flexPendingAmount > 0 ? `${totalExpPctOfFuture}%` : '—'}
+                        </span>
+                      </div>
+
+                      <div className={`h-1.5 rounded-full overflow-hidden flex ${trackBg}`}>
+                        {houseBarPct > 0 && (
+                          <div
+                            className="h-full bg-sky-500 transition-all duration-300"
+                            style={{ width: `${houseBarPct}%` }}
+                            title={`Casa: ${fmtCurrencyExact(houseTotalForFuture)} (${housePctOfFuture}%)`}
+                          />
+                        )}
+                        {motoBarPct > 0 && (
+                          <div
+                            className="h-full bg-[#FF6A1A] transition-all duration-300"
+                            style={{ width: `${motoBarPct}%` }}
+                            title={`Moto: ${fmtCurrencyExact(motoTotalForFuture)} (${motoPctOfFuture}%)`}
+                          />
+                        )}
+                      </div>
+
+                      <div className={`mt-1.5 flex items-center justify-between gap-2 flex-wrap text-[11px] tabular-nums ${mutedText}`}>
+                        <div className="flex items-center gap-3 min-w-0 flex-wrap">
+                          <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                            <span className="w-1.5 h-1.5 rounded-full bg-sky-500 shrink-0" />
+                            <span>Casa</span>
+                            <strong className={`font-semibold ${primaryText}`}>
+                              {flexPendingAmount > 0 ? `${housePctOfFuture}%` : fmtCurrencyExact(houseTotalForFuture)}
+                            </strong>
+                            {flexPendingAmount > 0 && (
+                              <span className="opacity-80">({fmtCurrencyExact(houseTotalForFuture)})</span>
+                            )}
+                          </span>
+                          <span className="inline-flex items-center gap-1 whitespace-nowrap">
+                            <span className="w-1.5 h-1.5 rounded-full bg-[#FF6A1A] shrink-0" />
+                            <span>Moto</span>
+                            <strong className={`font-semibold ${primaryText}`}>
+                              {flexPendingAmount > 0 ? `${motoPctOfFuture}%` : fmtCurrencyExact(motoTotalForFuture)}
+                            </strong>
+                            {flexPendingAmount > 0 && (
+                              <span className="opacity-80">({fmtCurrencyExact(motoTotalForFuture)})</span>
+                            )}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setProjectedScopeMode('all');
+                            setBillingSubTab('projecao');
+                            setActiveTab('billing');
+                          }}
+                          className="hidden md:inline-flex items-center gap-1 text-[11px] font-medium text-sky-600 dark:text-sky-400 hover:underline cursor-pointer bg-transparent shrink-0"
+                        >
+                          <span>Ver rotas</span>
+                          <ArrowRight className="w-3 h-3" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Linha 3: Barras finas de Meta diária (opcional) e Reservas */}
+                  <div className={`grid grid-cols-1 ${dailyGoal > 0 ? 'md:grid-cols-2' : ''} gap-2.5`}>
+                    {dailyGoal > 0 && (
+                      <div className={`rounded-xl border px-3 py-2.5 ${subtleBorder} ${tileBg}`}>
+                        <div className="flex items-center justify-between gap-2 text-[11px] mb-1.5">
+                          <span className={`font-medium ${secondaryText}`}>
+                            Meta diária · <span className="tabular-nums">{fmtCurrencyExact(dailyGoal)}</span>
+                          </span>
+                          <span
+                            className={`font-semibold tabular-nums whitespace-nowrap ${
+                              todayRev >= dailyGoal
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-[#FF6A1A]'
                             }`}
+                          >
+                            {todayRev >= dailyGoal
+                              ? 'Atingida'
+                              : `Falta ${fmtCurrencyExact(remainingDailyGoal)}`}
+                          </span>
+                        </div>
+                        <div className={`h-1.5 rounded-full overflow-hidden ${trackBg}`}>
+                          <div
+                            className={`h-full rounded-full dashboard-progress-fill ${
+                              todayRev >= dailyGoal ? 'bg-emerald-500' : 'bg-[#FF6A1A]'
+                            }`}
+                            style={{ width: `${dailyGoalPct}%` }}
                           />
                         </div>
                       </div>
+                    )}
 
-                      {/* Entradas x Saídas (Sem fundo, apenas borda fina e suave) */}
-                      <div className="grid grid-cols-2 gap-2.5 mt-4">
-                        <div className={`p-2.5 sm:p-3 rounded-xl bg-transparent border ${dividerBorder} min-w-0`}>
-                          <div className="flex items-center justify-between text-[10px] font-bold text-emerald-600 dark:text-emerald-400">
-                            <span>+ FATURAMENTO</span>
-                            <span>↗</span>
-                          </div>
-                          <div className="text-sm sm:text-base font-black mt-0.5 text-emerald-600 dark:text-emerald-400 tabular-nums truncate">
-                            <AnimatedNumber value={curGross} formatter={fmtCurrencyExact} />
-                          </div>
-                          <div className={`text-[9px] mt-0.5 truncate ${mutedText}`}>
-                            {entriesScopeLabel}
-                          </div>
-                        </div>
-
-                        <div className={`p-2.5 sm:p-3 rounded-xl bg-transparent border ${dividerBorder} min-w-0`}>
-                          <div className="flex items-center justify-between text-[10px] font-bold text-rose-600 dark:text-rose-400">
-                            <span>- GASTOS TOTAIS</span>
-                            <span>↘</span>
-                          </div>
-                          <div className="text-sm sm:text-base font-black mt-0.5 text-rose-600 dark:text-rose-400 tabular-nums truncate">
-                            <AnimatedNumber value={curExpenses} formatter={fmtCurrencyExact} />
-                          </div>
-                          <div className={`text-[9px] mt-0.5 truncate ${mutedText}`}>
-                            Moto + Despesas Casa
-                          </div>
-                        </div>
-                      </div>
-
-                      {/* Saldo dividido entre Carteira, Bancos e Investimentos */}
-                      <AccountBalanceStrip
-                        isDark={isDark}
-                        summary={accountsSummary}
-                        compact
-                        onManageAccounts={() => setActiveTab('settings')}
-                        onOpenTransfer={handleOpenTransferModal}
-                      />
-
-                      {/* ========================================================================= */}
-                      {/* VENCIMENTO DE HOJE & IMPACTO NO SALDO ATUAL DO MOTOBOY                    */}
-                      {/* REGRA: SÓ DEVE APARECER QUANDO HOUVER VENCIMENTO NO DIA, CASO CONTRÁRIO OCULTO */}
-                      {/* ========================================================================= */}
-                      {(() => {
-                        const today = todayStr();
-                        const curDay = new Date().getDate();
-                        const curMonthStr = today.slice(0, 7);
-
-                        const rawHouseList: HouseholdExpenseItem[] = (
-                          Array.isArray(dbState.householdExpenses)
-                            ? dbState.householdExpenses
-                            : DEFAULT_HOUSEHOLD_EXPENSES
-                        )
-                          .filter(h => isHouseholdExpenseVisibleInMonth(h, curMonthStr))
-                          .map(h => resolveHouseholdExpenseForMonth(h, curMonthStr));
-                        const activeHouse = rawHouseList.filter(h => h.isActive !== false);
-
-                        const pendingHouseDueToday = activeHouse.filter(h => {
-                          const { totalPaid } = getHouseholdExpenseMonthPayments(h, curMonthStr);
-                          const due = getExpenseDueInfo(h, totalPaid, curMonthStr);
-                          return due.status === 'today';
-                        });
-
-                        const rawBikeList: BikeExpenseItem[] = (
-                          Array.isArray(dbState.bikeExpenses)
-                            ? dbState.bikeExpenses
-                            : DEFAULT_BIKE_EXPENSES
-                        )
-                          .filter(b => isBikeExpenseVisibleInMonth(b, curMonthStr))
-                          .map(b => resolveBikeExpenseForMonth(b, curMonthStr));
-                        const activeBike = rawBikeList.filter(b => b.isActive !== false);
-
-                        const pendingBikeDueToday = activeBike.filter(b => {
-                          const { totalPaid } = getBikeExpenseMonthPayments(b, curMonthStr);
-                          const due = getExpenseDueInfo(b, totalPaid, curMonthStr);
-                          return due.status === 'today';
-                        });
-
-                        const allPendingDueToday = [
-                          ...pendingHouseDueToday.map(h => ({
-                            id: h.id,
-                            name: h.name,
-                            amount: Number(h.monthlyAmount) || Number(h.totalCost) || 0,
-                            icon: h.icon || '🏠',
-                            type: 'casa' as const,
-                            raw: h,
-                          })),
-                          ...pendingBikeDueToday.map(b => ({
-                            id: b.id,
-                            name: b.name,
-                            amount: Number(b.monthlyAmount) || Number(b.totalCost) || 0,
-                            icon: b.icon || '🏍️',
-                            type: 'moto' as const,
-                            raw: b,
-                          })),
-                        ];
-
-                        if (allPendingDueToday.length === 0) {
-                          return null;
-                        }
-
-                        const totalAmountDueToday = allPendingDueToday.reduce(
-                          (sum, item) => sum + item.amount,
-                          0
-                        );
-
-                        const isBalanceSufficient = curBalance >= totalAmountDueToday && totalAmountDueToday > 0;
-                        const sobraSaldo = curBalance - totalAmountDueToday;
-                        const faltaCompletar = Math.max(0, totalAmountDueToday - Math.max(0, curBalance));
-                        const coveragePct = totalAmountDueToday > 0
-                          ? Math.min(100, Math.max(0, Math.round((Math.max(0, curBalance) / totalAmountDueToday) * 100)))
-                          : 0;
-
-                        const firstPending = allPendingDueToday[0];
-
-                        return (
-                          <div className={`mt-4 pt-4 border-t ${dividerBorder} space-y-3`}>
-                            {/* Header do Bloco */}
-                            <div className="flex items-center justify-between gap-2 flex-wrap">
-                              <div className="flex items-center gap-2">
-                                {firstPending?.type === 'moto' ? (
-                                  <Zap className={`w-4 h-4 shrink-0 ${isBalanceSufficient ? 'text-emerald-500' : 'text-rose-500 animate-pulse'}`} />
-                                ) : (
-                                  <Home className={`w-4 h-4 shrink-0 ${isBalanceSufficient ? 'text-emerald-500' : 'text-rose-500 animate-pulse'}`} />
-                                )}
-                                <div className="flex items-center gap-1.5 flex-wrap">
-                                  <span className={`text-xs sm:text-sm font-black tracking-tight ${primaryText}`}>
-                                    Vencimento de Hoje (Dia {curDay})
-                                  </span>
-                                  {isBalanceSufficient ? (
-                                    <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-md bg-transparent text-emerald-600 dark:text-emerald-400 border border-emerald-500/40">
-                                      ✅ Saldo Suficiente
-                                    </span>
-                                  ) : (
-                                    <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-md bg-transparent text-rose-600 dark:text-rose-400 border border-rose-500/40 animate-pulse">
-                                      🚨 Vence Hoje · Falta Completar
-                                    </span>
-                                  )}
-                                </div>
-                              </div>
-
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setActiveTab('billing');
-                                  if (firstPending?.type === 'moto') {
-                                    setBillingSubTab('despesas_moto');
-                                  } else {
-                                    setBillingSubTab('despesas_casa');
-                                  }
-                                }}
-                                className="text-[11px] font-black text-[#FF6A1A] hover:underline cursor-pointer flex items-center gap-1 bg-transparent"
-                              >
-                                <span>Ver no Financeiro</span>
-                                <ArrowRight className="w-3.5 h-3.5" />
-                              </button>
-                            </div>
-
-                            {/* Lista de Contas que Vencem Hoje */}
-                            <div className="flex flex-wrap gap-2">
-                              {allPendingDueToday.map(item => (
-                                <div
-                                  key={`${item.type}_${item.id}`}
-                                  className={`px-3 py-1.5 rounded-xl text-xs font-bold flex items-center gap-2 bg-transparent border ${dividerBorder} ${primaryText}`}
-                                >
-                                  <span className="text-base">{item.icon}</span>
-                                  <span className="font-black">{item.name}</span>
-                                  <span className="text-xs font-black text-rose-500 dark:text-rose-400 tabular-nums">
-                                    {item.amount > 0 ? fmtCurrencyExact(item.amount) : 'A definir'}
-                                  </span>
-                                </div>
-                              ))}
-                            </div>
-
-                            {/* Comparativo Minimalista: Saldo Atual vs. Vencimento de Hoje vs. Sobra / Falta */}
-                            <div className="grid grid-cols-3 gap-2 text-center">
-                              <div className={`p-2.5 rounded-xl bg-transparent border ${dividerBorder}`}>
-                                <div className={`text-[10px] font-bold uppercase ${mutedText}`}>
-                                  1. Saldo Atual
-                                </div>
-                                <div className={`text-xs sm:text-sm font-black tabular-nums mt-1 ${
-                                  curBalance >= 0 ? 'text-emerald-500 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'
-                                }`}>
-                                  {fmtCurrencyExact(curBalance)}
-                                </div>
-                              </div>
-
-                              <div className={`p-2.5 rounded-xl bg-transparent border ${dividerBorder}`}>
-                                <div className="text-[10px] font-bold uppercase text-rose-600 dark:text-rose-400">
-                                  2. Vence Hoje
-                                </div>
-                                <div className="text-xs sm:text-sm font-black text-rose-600 dark:text-rose-400 tabular-nums mt-1">
-                                  {totalAmountDueToday > 0 ? fmtCurrencyExact(totalAmountDueToday) : 'R$ 0,00'}
-                                </div>
-                              </div>
-
-                              <div className={`p-2.5 rounded-xl bg-transparent border ${
-                                isBalanceSufficient ? 'border-emerald-500/40' : 'border-rose-500/40'
-                              }`}>
-                                <div className={`text-[10px] font-bold uppercase tracking-wider ${
-                                  isBalanceSufficient
-                                    ? 'text-emerald-600 dark:text-emerald-400'
-                                    : 'text-rose-600 dark:text-rose-400'
-                                }`}>
-                                  {isBalanceSufficient ? '3. Vai Ficar' : '3. Falta Pagar'}
-                                </div>
-                                <div className={`text-xs sm:text-sm font-black tabular-nums mt-1 ${
-                                  isBalanceSufficient
-                                    ? 'text-emerald-600 dark:text-emerald-400'
-                                    : 'text-rose-600 dark:text-rose-400'
-                                }`}>
-                                  {isBalanceSufficient ? fmtCurrencyExact(sobraSaldo) : fmtCurrencyExact(faltaCompletar)}
-                                </div>
-                              </div>
-                            </div>
-
-                            {/* Barra de Progresso e Diagnóstico */}
-                            {totalAmountDueToday > 0 ? (
-                              <div className="space-y-2">
-                                <div className="flex items-center justify-between text-[11px] font-bold">
-                                  <span className={secondaryText}>
-                                    Cobertura da conta com o Saldo Atual:
-                                  </span>
-                                  <span className={`tabular-nums font-black ${isBalanceSufficient ? 'text-emerald-500 dark:text-emerald-400' : 'text-rose-500 dark:text-rose-400'}`}>
-                                    {coveragePct}% coberto
-                                  </span>
-                                </div>
-                                <div className={`h-2 rounded-full overflow-hidden ${isDark ? 'bg-neutral-800' : 'bg-slate-200/80'}`}>
-                                  <div
-                                    className={`h-full rounded-full dashboard-progress-fill ${
-                                      isBalanceSufficient ? 'bg-emerald-500' : 'bg-rose-500'
-                                    }`}
-                                    style={{ width: `${coveragePct}%` }}
-                                  />
-                                </div>
-
-                                <div className={`pt-1 flex items-start gap-2 text-xs leading-relaxed ${secondaryText}`}>
-                                  {isBalanceSufficient ? (
-                                    <CheckCircle2 className="w-4 h-4 text-emerald-500 dark:text-emerald-400 shrink-0 mt-0.5" />
-                                  ) : (
-                                    <AlertTriangle className="w-4 h-4 text-rose-500 dark:text-rose-400 shrink-0 mt-0.5" />
-                                  )}
-                                  <div>
-                                    {isBalanceSufficient ? (
-                                      <span>
-                                        Seu saldo atual cobre integralmente a conta de hoje e ainda{' '}
-                                        <strong className="text-emerald-600 dark:text-emerald-400 font-black">
-                                          vai ficar {fmtCurrencyExact(sobraSaldo)} limpo
-                                        </strong>.
-                                      </span>
-                                    ) : (
-                                      <span>
-                                        Para quitar a conta do dia,{' '}
-                                        <strong className="text-rose-600 dark:text-rose-400 font-black">
-                                          falta completar {fmtCurrencyExact(faltaCompletar)}
-                                        </strong>{' '}
-                                        nas próximas corridas.
-                                      </span>
-                                    )}
-                                  </div>
-                                </div>
-                              </div>
-                            ) : null}
-
-                            {/* Botão de Lançar Pagamento da Conta de Hoje (Sem fundo) */}
-                            <div className="flex items-center gap-2 pt-1">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (firstPending) {
-                                    if (firstPending.type === 'casa') {
-                                      setSelectedHouseholdExpenseId(firstPending.id);
-                                      setBillingSubTab('despesas_casa');
-                                    } else {
-                                      setSelectedBikeExpenseId(firstPending.id);
-                                      setBillingSubTab('despesas_moto');
-                                    }
-                                    setSelectedCategory(firstPending.name);
-                                    if (firstPending.amount > 0) {
-                                      setExpenseAmount(String(firstPending.amount));
-                                    }
-                                  }
-                                  setActiveTab('billing');
-                                }}
-                                className="flex-1 py-2 px-4 rounded-xl bg-transparent border border-[#FF6A1A]/60 hover:border-[#FF6A1A] text-[#FF6A1A] text-xs font-black cursor-pointer flex items-center justify-center gap-2 transition-all"
-                              >
-                                <Zap className="w-3.5 h-3.5 stroke-[2.5]" />
-                                <span>Registrar Pagamento ({firstPending?.name || 'Conta'})</span>
-                              </button>
-                            </div>
-                          </div>
-                        );
-                      })()}
-
-                      {/* Barra de Cobertura das Obrigações do Mês (Sem card com fundo, separado por linha sutil) */}
-                      <div className={`mt-4 pt-4 border-t ${dividerBorder}`}>
-                        <div className="flex items-center justify-between text-[11px] font-bold mb-1.5 flex-wrap gap-1">
-                          <span className={`flex items-center gap-1.5 ${primaryText} font-black`}>
-                            <Shield className="w-3.5 h-3.5 text-[#FF6A1A]" />
-                            <span>
-                              {isCurrentSaldoMonth
-                                ? 'Cobertura das Reservas do Mês'
-                                : `Cobertura das Reservas (${saldoMonthName})`}
+                    <div className={`rounded-xl border px-3 py-2.5 ${subtleBorder} ${tileBg}`}>
+                      <button
+                        type="button"
+                        onClick={() => setShowReserveBreakdown(prev => !prev)}
+                        className="w-full text-left cursor-pointer bg-transparent"
+                        title="Ver composição da meta de reservas"
+                      >
+                        <div className="flex items-center justify-between gap-2 text-[11px] mb-1.5">
+                          <span className={`font-medium flex items-center gap-1.5 ${secondaryText}`}>
+                            <Shield className="w-3 h-3 text-[#FF6A1A] shrink-0" />
+                            <span>Reservas ({saldoMonthShort})</span>
+                          </span>
+                          <span className="flex items-center gap-1.5 tabular-nums whitespace-nowrap">
+                            <span className={`font-medium ${mutedText}`}>
+                              {fmtCurrencyExact(monthlyObligations)}
                             </span>
-                          </span>
-                          <span className="text-[#FF6A1A] font-black tabular-nums">
-                            <AnimatedNumber value={reserveProgress} formatter={v => `${Math.round(v)}% coberto`} />
+                            <span
+                              className={`font-semibold ${
+                                reserveProgress >= 100
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : reserveProgress >= 50
+                                  ? 'text-[#FF6A1A]'
+                                  : 'text-amber-500'
+                              }`}
+                            >
+                              {reserveProgress}%
+                            </span>
+                            <ChevronDown
+                              className={`w-3 h-3 ${mutedText} transition-transform ${
+                                showReserveBreakdown ? 'rotate-180' : ''
+                              }`}
+                            />
                           </span>
                         </div>
-                        <div className={`h-2 rounded-full overflow-hidden ${isDark ? 'bg-neutral-800' : 'bg-slate-200/80'}`}>
+                        <div className={`h-1.5 rounded-full overflow-hidden ${trackBg}`}>
                           <div
                             className={`h-full rounded-full dashboard-progress-fill ${
                               reserveProgress >= 100
@@ -10095,102 +9961,147 @@ export default function App() {
                             style={{ width: `${reserveProgress}%` }}
                           />
                         </div>
-                        <div className={`flex items-center justify-between text-[10px] font-bold mt-2 tabular-nums ${mutedText}`}>
-                          <span>Saldo: {fmtCurrencyExact(Math.max(0, curBalance))}</span>
-                          <button
-                            type="button"
-                            onClick={() => setShowReserveBreakdown(prev => !prev)}
-                            className="text-[#FF6A1A] hover:underline cursor-pointer flex items-center gap-1 font-black bg-transparent"
-                            title="Ver detalhes de como esta meta de reservas foi calculada"
-                          >
-                            <span>Meta Reservas: {fmtCurrencyExact(monthlyObligations)}</span>
-                            <span className="text-[9px] px-1.5 py-0.5 rounded bg-transparent border border-[#FF6A1A]/40 text-[#FF6A1A]">
-                              {showReserveBreakdown ? '▲ fechar' : '▼ de onde vem?'}
-                            </span>
-                          </button>
-                        </div>
+                      </button>
 
-                        {/* Breakdown Explicativo das 3 Caixinhas de Blindagem */}
-                        {showReserveBreakdown && (
-                          <div className={`mt-2.5 pt-2.5 border-t ${dividerBorder} text-[10px] space-y-1.5 ${secondaryText}`}>
-                            <div className="font-black text-[#FF6A1A] flex items-center justify-between">
-                              <span>Composição da Meta ({saldoMonthName}/{saldoYearNum}):</span>
-                              <span className={`text-[9px] font-normal ${mutedText}`}>3 Caixinhas</span>
+                      {showReserveBreakdown && (
+                        <div className={`mt-2.5 pt-2.5 border-t ${subtleBorder} text-[11px] space-y-1.5 ${secondaryText}`}>
+                          {dashboardFinancialIntelligence.hasBikeOperationalExpenses && (
+                            <div className="flex justify-between items-center gap-2">
+                              <span className="truncate">Moto & Operação</span>
+                              <span className={`font-semibold tabular-nums shrink-0 ${primaryText}`}>
+                                {fmtCurrencyExact(dashboardFinancialIntelligence.monthlyBikeCostsTotal)}
+                              </span>
                             </div>
-                            {dashboardFinancialIntelligence.hasBikeOperationalExpenses && (
-                              <>
-                                <div className="flex justify-between items-center py-0.5">
-                                  <span className="flex items-center gap-1">
-                                    <span>🏍️</span>
-                                    <span>Moto & Operação:</span>
-                                  </span>
-                                  <span className="font-extrabold text-orange-500 dark:text-orange-400 tabular-nums">
-                                    {fmtCurrencyExact(dashboardFinancialIntelligence.monthlyBikeCostsTotal)}
-                                  </span>
-                                </div>
-                                <div className={`text-[9px] ${mutedText} pl-4 pb-0.5`}>
-                                  {dashboardFinancialIntelligence.bikeOperationalSummaryLabel}
-                                </div>
-                              </>
-                            )}
-
-                            {dashboardFinancialIntelligence.monthlyHouseholdRemaining > 0 && (
-                              <>
-                                <div className={`flex justify-between items-center py-0.5 border-t ${dividerBorder}`}>
-                                  <span className="flex items-center gap-1">
-                                    <span>🏠</span>
-                                    <span>Despesas da Casa & Família:</span>
-                                  </span>
-                                  <span className="font-extrabold text-blue-600 dark:text-blue-400 tabular-nums">
-                                    {fmtCurrencyExact(dashboardFinancialIntelligence.monthlyHouseholdRemaining)}
-                                  </span>
-                                </div>
-                                <div className={`text-[9px] ${mutedText} pl-4 pb-0.5`}>
-                                  {dashboardFinancialIntelligence.householdPendingAmountCount}{' '}
-                                  {dashboardFinancialIntelligence.householdPendingAmountCount === 1
-                                    ? 'conta a pagar no mês'
-                                    : 'contas a pagar no mês'}
-                                </div>
-                              </>
-                            )}
-
-                            {dashboardFinancialIntelligence.hasEmergencyExpenses && (
-                              <div className={`flex justify-between items-center py-0.5 border-t ${dividerBorder}`}>
-                                <span className="flex items-center gap-1">
-                                  <span>🛡️</span>
-                                  <span>Reserva de Emergência ({dashboardFinancialIntelligence.emergencyPct}%):</span>
-                                </span>
-                                <span className="font-extrabold text-purple-600 dark:text-purple-400 tabular-nums">
-                                  {fmtCurrencyExact(dashboardFinancialIntelligence.monthlyEmergencyReserve)}
-                                </span>
-                              </div>
-                            )}
-
-                            <div className={`pt-1.5 border-t ${dividerBorder} flex justify-between items-center font-black text-xs text-[#FF6A1A]`}>
-                              <span>= Meta Total ({saldoMonthName}):</span>
-                              <span className="tabular-nums">{fmtCurrencyExact(monthlyObligations)}</span>
+                          )}
+                          {dashboardFinancialIntelligence.monthlyHouseholdRemaining > 0 && (
+                            <div className="flex justify-between items-center gap-2">
+                              <span className="truncate">
+                                Casa ({dashboardFinancialIntelligence.householdPendingAmountCount}{' '}
+                                {dashboardFinancialIntelligence.householdPendingAmountCount === 1 ? 'conta' : 'contas'})
+                              </span>
+                              <span className={`font-semibold tabular-nums shrink-0 ${primaryText}`}>
+                                {fmtCurrencyExact(dashboardFinancialIntelligence.monthlyHouseholdRemaining)}
+                              </span>
                             </div>
-
-                            <div className="pt-1 text-center">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setSelectedFinanceMonth(activeSaldoMonth);
-                                  setActiveTab('billing');
-                                }}
-                                className="text-[9px] text-[#FF6A1A] hover:underline font-bold cursor-pointer bg-transparent"
-                              >
-                                Personalizar contas na Central de Finanças ➔
-                              </button>
+                          )}
+                          {dashboardFinancialIntelligence.hasEmergencyExpenses && (
+                            <div className="flex justify-between items-center gap-2">
+                              <span className="truncate">
+                                Emergência ({dashboardFinancialIntelligence.emergencyPct}%)
+                              </span>
+                              <span className={`font-semibold tabular-nums shrink-0 ${primaryText}`}>
+                                {fmtCurrencyExact(dashboardFinancialIntelligence.monthlyEmergencyReserve)}
+                              </span>
                             </div>
+                          )}
+                          <div className={`pt-1.5 border-t ${subtleBorder} flex justify-between items-center`}>
+                            <span className={`font-medium ${mutedText}`}>Total · {saldoMonthShort}</span>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSelectedFinanceMonth(activeSaldoMonth);
+                                setActiveTab('billing');
+                              }}
+                              className="text-[11px] font-medium text-[#FF6A1A] hover:underline cursor-pointer bg-transparent"
+                            >
+                              Ajustar em Finanças →
+                            </button>
                           </div>
-                        )}
-                      </div>
+                        </div>
+                      )}
                     </div>
                   </div>
-                );
-              })()}
-            </div>
+
+                  {/* Linha 4: Contas e carteiras (Carteira, Bancos e Investimentos) */}
+                  <AccountBalanceStrip
+                    isDark={isDark}
+                    summary={accountsSummary}
+                    compact
+                    onManageAccounts={() => setActiveTab('settings')}
+                    onOpenTransfer={handleOpenTransferModal}
+                  />
+
+                  {/* Linha 5 (condicional): Aviso compacto de vencimento de hoje */}
+                  {allPendingDueToday.length > 0 && (
+                    <div
+                      className={`rounded-xl border p-3 space-y-2 ${
+                        isBalanceSufficient
+                          ? isDark
+                            ? 'bg-emerald-500/[0.05] border-emerald-500/20'
+                            : 'bg-emerald-50/60 border-emerald-200/70'
+                          : isDark
+                          ? 'bg-rose-500/[0.06] border-rose-500/25'
+                          : 'bg-rose-50/70 border-rose-200/80'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 flex-wrap">
+                        <div className="flex items-center gap-2 min-w-0">
+                          {isBalanceSufficient ? (
+                            <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                          ) : (
+                            <AlertTriangle className="w-4 h-4 text-rose-500 shrink-0" />
+                          )}
+                          <span className={`text-xs font-semibold truncate ${primaryText}`}>
+                            Vence hoje (dia {curDay}):{' '}
+                            <span className="tabular-nums text-rose-600 dark:text-rose-400">
+                              {totalAmountDueToday > 0 ? fmtCurrencyExact(totalAmountDueToday) : 'A definir'}
+                            </span>
+                          </span>
+                          <span className={`hidden sm:inline text-[11px] truncate ${mutedText}`}>
+                            · {allPendingDueToday.map(i => i.name).join(', ')}
+                          </span>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (firstPending) {
+                              if (firstPending.type === 'casa') {
+                                setSelectedHouseholdExpenseId(firstPending.id);
+                                setBillingSubTab('despesas_casa');
+                              } else {
+                                setSelectedBikeExpenseId(firstPending.id);
+                                setBillingSubTab('despesas_moto');
+                              }
+                              setSelectedCategory(firstPending.name);
+                              if (firstPending.amount > 0) {
+                                setExpenseAmount(String(firstPending.amount));
+                              }
+                            }
+                            setActiveTab('billing');
+                          }}
+                          className="h-7 px-2.5 rounded-lg text-[11px] font-medium bg-[#FF6A1A] text-white hover:bg-[#e85d12] transition-colors cursor-pointer shrink-0 flex items-center gap-1"
+                        >
+                          <span>Pagar</span>
+                          <ArrowRight className="w-3 h-3" />
+                        </button>
+                      </div>
+
+                      {totalAmountDueToday > 0 && (
+                        <div className="space-y-1">
+                          <div className={`h-1.5 rounded-full overflow-hidden ${trackBg}`}>
+                            <div
+                              className={`h-full rounded-full dashboard-progress-fill ${
+                                isBalanceSufficient ? 'bg-emerald-500' : 'bg-rose-500'
+                              }`}
+                              style={{ width: `${coveragePct}%` }}
+                            />
+                          </div>
+                          <div className={`flex items-center justify-between text-[11px] tabular-nums ${mutedText}`}>
+                            <span>
+                              {isBalanceSufficient
+                                ? `Sobra ${fmtCurrencyExact(sobraSaldo)} após pagar`
+                                : `Falta ${fmtCurrencyExact(faltaCompletar)} para cobrir`}
+                            </span>
+                            <span className="font-medium">{coveragePct}% coberto</span>
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </section>
+              );
+            })()}
 
             {/* RESERVAS FINANCEIRAS OBRIGATÓRIAS (SEÇÃO MINIMALISTA SEM CARD DE FUNDO) */}
             {(() => {
@@ -12004,11 +11915,20 @@ export default function App() {
               </nav>
             </div>
 
-            {billingSubTab === 'mensal' && (
-              <div className="flex flex-col gap-4 sm:gap-5">
-                {/* 1. FILTRO MINIMALISTA DE MESES */}
+            {billingSubTab === 'mensal' && (() => {
+              const subtleBorder = isDark ? 'border-white/[0.08]' : 'border-slate-200/80';
+              const tileBg = isDark ? 'bg-white/[0.025]' : 'bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]';
+              const trackBg = isDark ? 'bg-white/[0.07]' : 'bg-slate-200/70';
+
+              return (
+              <div className="flex flex-col gap-3.5 sm:gap-4">
+                {/* 1. SELETOR COMPACTO DE MESES */}
                 <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <div className="flex items-center gap-1.5">
+                  <div
+                    className={`inline-flex items-center h-8 rounded-lg border ${subtleBorder} ${
+                      isDark ? 'bg-white/[0.03]' : 'bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]'
+                    }`}
+                  >
                     <button
                       type="button"
                       onClick={() => {
@@ -12016,20 +11936,19 @@ export default function App() {
                         const d = new Date(y, m - 2, 1);
                         setSelectedFinanceMonth(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
                       }}
-                      className={`p-2 rounded-xl cursor-pointer transition-colors bg-transparent border ${dividerBorder} hover:border-[#FF6A1A] ${mutedText} hover:text-current`}
+                      className={`h-full px-2 rounded-l-lg flex items-center justify-center cursor-pointer transition-colors bg-transparent ${mutedText} hover:text-[#FF6A1A]`}
                       title="Mês Anterior"
                       aria-label="Mês Anterior"
                     >
-                      <ChevronRight className="w-4 h-4 rotate-180" />
+                      <ChevronRight className="w-3.5 h-3.5 rotate-180" />
                     </button>
 
-                    <div className="relative">
-                      <Calendar className="w-3.5 h-3.5 text-[#FF6A1A] pointer-events-none absolute left-3 top-1/2 -translate-y-1/2" />
+                    <div className="relative flex items-center h-full">
                       <select
                         value={selectedFinanceMonth}
                         onChange={e => setSelectedFinanceMonth(e.target.value)}
                         aria-label="Filtrar Mês"
-                        className={`pl-8 pr-8 py-2 rounded-xl text-xs font-black outline-none cursor-pointer appearance-none bg-transparent border ${dividerBorder} hover:border-[#FF6A1A]`}
+                        className={`h-full pl-2.5 pr-6 text-xs font-medium tracking-tight tabular-nums outline-none cursor-pointer appearance-none bg-transparent ${primaryText}`}
                       >
                         {availableFinanceMonths.map(ym => {
                           const [y, m] = ym.split('-');
@@ -12040,12 +11959,12 @@ export default function App() {
                               value={ym}
                               className={isDark ? 'bg-neutral-950 text-white' : 'bg-white text-slate-900'}
                             >
-                              {name} de {y}
+                              {name} {y}
                             </option>
                           );
                         })}
                       </select>
-                      <ChevronDown className="w-3.5 h-3.5 pointer-events-none absolute right-2.5 top-1/2 -translate-y-1/2 opacity-70" />
+                      <ChevronDown className="w-3 h-3 pointer-events-none absolute right-2 opacity-60" />
                     </div>
 
                     <button
@@ -12055,11 +11974,11 @@ export default function App() {
                         const d = new Date(y, m, 1);
                         setSelectedFinanceMonth(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`);
                       }}
-                      className={`p-2 rounded-xl cursor-pointer transition-colors bg-transparent border ${dividerBorder} hover:border-[#FF6A1A] ${mutedText} hover:text-current`}
+                      className={`h-full px-2 rounded-r-lg flex items-center justify-center cursor-pointer transition-colors bg-transparent ${mutedText} hover:text-[#FF6A1A]`}
                       title="Próximo Mês"
                       aria-label="Próximo Mês"
                     >
-                      <ChevronRight className="w-4 h-4" />
+                      <ChevronRight className="w-3.5 h-3.5" />
                     </button>
                   </div>
 
@@ -12070,133 +11989,108 @@ export default function App() {
                         const now = new Date();
                         setSelectedFinanceMonth(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`);
                       }}
-                      className="px-2.5 py-1.5 rounded-xl text-[11px] font-black bg-transparent text-[#FF6A1A] hover:bg-[#FF6A1A]/10 border border-[#FF6A1A]/40 cursor-pointer transition-colors"
+                      className={`h-8 px-2.5 rounded-lg text-[11px] font-medium cursor-pointer transition-colors ${
+                        isDark
+                          ? 'bg-[#FF6A1A]/12 text-[#FF8A4C] border border-[#FF6A1A]/25 hover:bg-[#FF6A1A]/20'
+                          : 'bg-[#FF6A1A]/10 text-[#E05308] border border-[#FF6A1A]/20 hover:bg-[#FF6A1A]/15'
+                      }`}
                     >
-                      Mês Atual
+                      Mês atual
                     </button>
                   )}
                 </div>
 
-                {/* 2. OS 4 CARDS PRINCIPAIS: GANHOS TOTAIS, GASTOS, SALDO ATUAL E META PERSONALIZADA (Sem fundo, apenas bordas finas) */}
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-                  {/* Card 1: Ganhos Totais do Mês (Clicável -> Abre Modal de Ganhos do Mês) */}
+                {/* 2. GRID COMPACTO DE 4 KPIs (2x2 no celular / 4 colunas no desktop) */}
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-2.5">
+                  {/* Card 1: Ganhos totais */}
                   <button
                     type="button"
                     onClick={() => setFinanceDetailModal('ganhos')}
-                    className={`rounded-2xl p-4 sm:p-5 flex flex-col justify-between text-left bg-transparent border ${dividerBorder} hover:border-[#FF6A1A]/60 transition-all cursor-pointer active:scale-[0.99]`}
+                    className={`rounded-xl border p-2.5 sm:p-3 text-left flex flex-col justify-between min-w-0 transition-colors cursor-pointer active:scale-[0.99] hover:border-[#FF6A1A]/50 ${subtleBorder} ${tileBg}`}
                     title="Toque para ver os ganhos registrados neste mês"
                   >
-                    <div className="w-full">
-                      <div className="flex items-center justify-between gap-1 mb-1">
-                        <span className={`text-[10px] font-black uppercase tracking-wider ${mutedText}`}>
-                          1. Ganhos Totais
-                        </span>
-                        <ChevronRight className={`w-3.5 h-3.5 ${mutedText} shrink-0`} />
-                      </div>
-                      <div className="text-xl sm:text-2xl font-black tabular-nums text-[#FF6A1A] mt-1">
-                        <AnimatedNumber value={selectedMonthFinancials.totalRevenue} formatter={fmtMoney} />
-                      </div>
-                    </div>
-                    <div className={`w-full mt-3 pt-2.5 border-t ${dividerBorder} text-[11px] font-semibold ${mutedText} flex items-center justify-between`}>
-                      <span>Média/corrida:</span>
-                      <span className={`font-bold tabular-nums ${secondaryText}`}>
-                        {fmtMoney(selectedMonthFinancials.avgPerRide)}
+                    <div className="flex items-center justify-between gap-1 w-full">
+                      <span className={`text-[11px] font-medium truncate ${mutedText}`}>
+                        Ganhos totais
                       </span>
+                      <ChevronRight className={`w-3.5 h-3.5 shrink-0 opacity-60 ${mutedText}`} />
+                    </div>
+                    <div className="mt-1 text-base sm:text-lg font-semibold tabular-nums tracking-tight text-[#FF6A1A] truncate w-full">
+                      <AnimatedNumber value={selectedMonthFinancials.totalRevenue} formatter={fmtMoney} />
+                    </div>
+                    <div className={`mt-0.5 text-[10px] sm:text-[11px] tabular-nums truncate w-full ${mutedText}`}>
+                      Média {fmtMoney(selectedMonthFinancials.avgPerRide)}/rota
                     </div>
                   </button>
 
-                  {/* Card 2: Gastos do Mês (Clicável -> Abre Modal de Gastos do Mês) */}
+                  {/* Card 2: Gastos do mês */}
                   <button
                     type="button"
                     onClick={() => setFinanceDetailModal('gastos')}
-                    className={`rounded-2xl p-4 sm:p-5 flex flex-col justify-between text-left bg-transparent border ${dividerBorder} hover:border-rose-500/50 transition-all cursor-pointer active:scale-[0.99]`}
+                    className={`rounded-xl border p-2.5 sm:p-3 text-left flex flex-col justify-between min-w-0 transition-colors cursor-pointer active:scale-[0.99] hover:border-rose-500/40 ${subtleBorder} ${tileBg}`}
                     title="Toque para ver os gastos registrados neste mês"
                   >
-                    <div className="w-full">
-                      <div className="flex items-center justify-between gap-1 mb-1">
-                        <span className={`text-[10px] font-black uppercase tracking-wider ${mutedText}`}>
-                          2. Gastos do Mês
-                        </span>
-                        <ChevronRight className={`w-3.5 h-3.5 ${mutedText} shrink-0`} />
-                      </div>
-                      <div className="text-xl sm:text-2xl font-black tabular-nums text-rose-500 dark:text-rose-400 mt-1">
-                        <AnimatedNumber value={selectedMonthFinancials.totalExpenses} formatter={v => `- ${fmtMoney(v)}`} />
-                      </div>
-                    </div>
-                    <div className={`w-full mt-3 pt-2.5 border-t ${dividerBorder} text-[11px] font-semibold ${mutedText} flex items-center justify-between`}>
-                      <span>Custos operacionais:</span>
-                      <span className="font-bold tabular-nums text-rose-500 dark:text-rose-400">
-                        Gasolina + Manutenção
+                    <div className="flex items-center justify-between gap-1 w-full">
+                      <span className={`text-[11px] font-medium truncate ${mutedText}`}>
+                        Gastos do mês
                       </span>
+                      <ChevronRight className={`w-3.5 h-3.5 shrink-0 opacity-60 ${mutedText}`} />
+                    </div>
+                    <div className="mt-1 text-base sm:text-lg font-semibold tabular-nums tracking-tight text-rose-600 dark:text-rose-400 truncate w-full">
+                      <AnimatedNumber value={selectedMonthFinancials.totalExpenses} formatter={v => `- ${fmtMoney(v)}`} />
+                    </div>
+                    <div className={`mt-0.5 text-[10px] sm:text-[11px] truncate w-full ${mutedText}`}>
+                      Moto + Casa
                     </div>
                   </button>
 
-                  {/* Card 3: Saldo Atual / Lucro Líquido Real */}
+                  {/* Card 3: Saldo líquido */}
                   <div
-                    className={`rounded-2xl p-4 sm:p-5 flex flex-col justify-between bg-transparent border ${
+                    className={`rounded-xl border p-2.5 sm:p-3 flex flex-col justify-between min-w-0 ${
                       selectedMonthFinancials.currentBalance >= 0
-                        ? 'border-emerald-500/40'
-                        : 'border-rose-500/40'
+                        ? isDark
+                          ? 'bg-emerald-500/[0.06] border-emerald-500/20'
+                          : 'bg-emerald-50/70 border-emerald-200/70'
+                        : isDark
+                        ? 'bg-rose-500/[0.06] border-rose-500/20'
+                        : 'bg-rose-50/70 border-rose-200/70'
                     }`}
                   >
-                    <div>
-                      <div className="flex items-center justify-between gap-1 mb-1">
-                        <span className="text-[10px] font-black uppercase tracking-wider text-emerald-500 dark:text-emerald-400">
-                          3. Saldo Atual (Lucro Real)
-                        </span>
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => handleOpenAdjustBalance(selectedMonthFinancials.currentBalance)}
-                            className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-transparent hover:bg-[#FF6A1A]/10 text-[#FF6A1A] border border-[#FF6A1A]/40 transition-colors cursor-pointer flex items-center gap-1 active:scale-95"
-                            title="Ajustar Saldo Atual e Gerar Transação Automática"
-                          >
-                            <SlidersHorizontal className="w-3 h-3" />
-                            <span>Ajustar Saldo</span>
-                          </button>
-                          <span
-                            className={`text-[10px] font-black px-1.5 py-0.5 rounded bg-transparent border ${
-                              selectedMonthFinancials.currentBalance >= 0
-                                ? 'border-emerald-500/40 text-emerald-500 dark:text-emerald-300'
-                                : 'border-rose-500/40 text-rose-500 dark:text-rose-300'
-                            }`}
-                          >
-                            {selectedMonthFinancials.netMarginPct}% livre
-                          </span>
-                        </div>
-                      </div>
-                      <div
-                        className={`text-xl sm:text-2xl font-black tabular-nums mt-1 ${
-                          selectedMonthFinancials.currentBalance >= 0
-                            ? 'text-emerald-500 dark:text-emerald-400'
-                            : 'text-rose-500 dark:text-rose-400'
-                        }`}
-                      >
-                        <AnimatedNumber value={selectedMonthFinancials.currentBalance} formatter={fmtMoney} />
-                      </div>
-                    </div>
-                    <div className={`mt-3 pt-2.5 border-t ${dividerBorder} text-[11px] font-semibold ${mutedText} flex items-center justify-between`}>
-                      <span>Dinheiro limpo:</span>
+                    <div className="flex items-center justify-between gap-1">
+                      <span className={`text-[11px] font-medium truncate ${mutedText}`}>
+                        Saldo líquido
+                      </span>
                       <button
                         type="button"
                         onClick={() => handleOpenAdjustBalance(selectedMonthFinancials.currentBalance)}
-                        className="text-[11px] font-bold text-[#FF6A1A] hover:underline flex items-center gap-1 cursor-pointer bg-transparent"
+                        className="text-[10px] font-semibold text-[#FF6A1A] hover:underline cursor-pointer bg-transparent shrink-0"
+                        title="Ajustar saldo real do mês"
                       >
-                        <span>Ajustar Saldo Real</span>
-                        <ArrowRight className="w-3 h-3" />
+                        Ajustar
                       </button>
+                    </div>
+                    <div
+                      className={`mt-1 text-base sm:text-lg font-semibold tabular-nums tracking-tight truncate ${
+                        selectedMonthFinancials.currentBalance >= 0
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-rose-600 dark:text-rose-400'
+                      }`}
+                    >
+                      <AnimatedNumber value={selectedMonthFinancials.currentBalance} formatter={fmtMoney} />
+                    </div>
+                    <div className={`mt-0.5 text-[10px] sm:text-[11px] tabular-nums truncate ${mutedText}`}>
+                      {selectedMonthFinancials.netMarginPct}% livre
                     </div>
                   </div>
 
-                  {/* Card 4: Meta Personalizada Acompanhando o Saldo Atual do Usuário */}
+                  {/* Card 4: Meta personalizada */}
                   {(() => {
                     const customTarget = Math.max(0, Number(dbState.customGoalTarget) || 0);
                     const targetDate = dbState.customGoalTargetDate || getDefaultFutureDate(dbState.customGoalDays || 20);
                     const countdown = getCustomGoalCountdown('date', dbState.customGoalDays, targetDate);
                     const customDays = Math.max(1, countdown.effectiveDays);
-                    const customTitle = (dbState.customGoalTitle || '').trim() || 'Meta Personalizada de Saldo';
+                    const customTitle = (dbState.customGoalTitle || '').trim() || 'Meta de saldo';
 
-                    // O campo de meta personalizada acompanha o saldo atual do usuário!
                     const currentBalance = selectedMonthFinancials.currentBalance;
                     const rawPct = customTarget > 0 ? Math.round((currentBalance / customTarget) * 100) : 0;
                     const barPct = Math.min(100, Math.max(0, rawPct));
@@ -12205,11 +12099,11 @@ export default function App() {
                     const requiredDailyToReachGoal = isGoalReached ? 0 : remainingToGoal / customDays;
 
                     return (
-                      <div className={`rounded-2xl p-4 sm:p-5 flex flex-col justify-between bg-transparent border ${dividerBorder}`}>
+                      <div className={`rounded-xl border p-2.5 sm:p-3 flex flex-col justify-between min-w-0 ${subtleBorder} ${tileBg}`}>
                         <div>
-                          <div className="flex items-center justify-between gap-1 mb-1">
-                            <span className="text-[10px] font-black uppercase tracking-wider text-[#FF6A1A] truncate">
-                              4. {customTitle}
+                          <div className="flex items-center justify-between gap-1">
+                            <span className={`text-[11px] font-medium truncate ${mutedText}`}>
+                              {customTitle}
                             </span>
                             <button
                               type="button"
@@ -12218,60 +12112,54 @@ export default function App() {
                                 setTempFinanceGoalDate(targetDate);
                                 setIsEditingCustomGoalInFinance(prev => !prev);
                               }}
-                              className={`text-[10px] font-bold px-2 py-0.5 rounded-lg cursor-pointer transition-colors bg-transparent border ${
-                                isEditingCustomGoalInFinance
-                                  ? 'border-emerald-500 text-emerald-500 font-black'
-                                  : 'border-[#FF6A1A]/40 text-[#FF6A1A] hover:border-[#FF6A1A]'
+                              className={`text-[10px] font-semibold cursor-pointer bg-transparent shrink-0 ${
+                                isEditingCustomGoalInFinance ? 'text-emerald-500' : 'text-[#FF6A1A] hover:underline'
                               }`}
                             >
                               {isEditingCustomGoalInFinance ? 'Fechar' : 'Ajustar'}
                             </button>
                           </div>
 
-                          <div className="flex items-baseline justify-between gap-1 mt-1">
-                            <div className={`text-base sm:text-lg font-black tabular-nums ${currentBalance >= 0 ? 'text-emerald-500 dark:text-emerald-400' : 'text-rose-500 dark:text-rose-400'}`}>
+                          <div className="mt-1 flex items-baseline gap-1 min-w-0">
+                            <span
+                              className={`text-base sm:text-lg font-semibold tabular-nums tracking-tight truncate ${
+                                currentBalance >= 0
+                                  ? primaryText
+                                  : 'text-rose-600 dark:text-rose-400'
+                              }`}
+                            >
                               <AnimatedNumber value={currentBalance} formatter={fmtMoney} />
-                            </div>
-                            <div className={`text-xs font-bold tabular-nums ${mutedText}`}>
-                              de {fmtMoney(customTarget)} ({rawPct}%)
-                            </div>
+                            </span>
+                            <span className={`text-[10px] tabular-nums shrink-0 ${mutedText}`}>
+                              / {fmtMoney(customTarget)}
+                            </span>
                           </div>
 
-                          {/* Barra de Progresso da Meta com Saldo Atual (Animada) */}
-                          <div className={`w-full h-2 rounded-full overflow-hidden mt-2 ${isDark ? 'bg-neutral-900' : 'bg-slate-200'}`}>
+                          <div className={`w-full h-1.5 rounded-full overflow-hidden mt-1.5 ${trackBg}`}>
                             <div
                               className={`h-full rounded-full dashboard-progress-fill ${
-                                isGoalReached
-                                  ? 'bg-emerald-400'
-                                  : 'bg-gradient-to-r from-[#FF6A1A] to-amber-400'
+                                isGoalReached ? 'bg-emerald-500' : 'bg-[#FF6A1A]'
                               }`}
                               style={{ width: `${barPct}%` }}
                             />
                           </div>
                         </div>
 
-                        {/* Editor Rápido Inline se acionado */}
                         {isEditingCustomGoalInFinance ? (
-                          <div className={`mt-2.5 pt-2 border-t ${dividerBorder} flex flex-col gap-2`}>
-                            <div>
-                              <label className={`text-[10px] font-bold ${mutedText}`}>Valor da Meta (R$):</label>
-                              <FreeNumberInput
-                                step="50"
-                                value={tempFinanceGoalTarget}
-                                onValueChange={v => setTempFinanceGoalTarget(Math.max(50, v))}
-                                className={`w-full px-2.5 py-1.5 rounded-lg text-xs font-black tabular-nums outline-none ${inputSurface}`}
-                              />
-                            </div>
-                            <div>
-                              <label className={`text-[10px] font-bold ${mutedText}`}>Data Término:</label>
-                              <input
-                                type="date"
-                                min={todayStr()}
-                                value={tempFinanceGoalDate}
-                                onChange={e => setTempFinanceGoalDate(e.target.value)}
-                                className={`w-full px-2.5 py-1 rounded-lg text-xs font-black tabular-nums outline-none ${inputSurface}`}
-                              />
-                            </div>
+                          <div className={`mt-2 pt-2 border-t ${subtleBorder} flex flex-col gap-1.5`}>
+                            <FreeNumberInput
+                              step="50"
+                              value={tempFinanceGoalTarget}
+                              onValueChange={v => setTempFinanceGoalTarget(Math.max(50, v))}
+                              className={`w-full px-2 py-1 rounded-lg text-xs font-semibold tabular-nums outline-none border focus:border-[#FF6A1A] ${inputSurface}`}
+                            />
+                            <input
+                              type="date"
+                              min={todayStr()}
+                              value={tempFinanceGoalDate}
+                              onChange={e => setTempFinanceGoalDate(e.target.value)}
+                              className={`w-full px-2 py-1 rounded-lg text-xs font-medium tabular-nums outline-none border focus:border-[#FF6A1A] ${inputSurface}`}
+                            />
                             <button
                               type="button"
                               onClick={() => {
@@ -12283,23 +12171,16 @@ export default function App() {
                                 });
                                 setIsEditingCustomGoalInFinance(false);
                               }}
-                              className="w-full py-1.5 rounded-lg text-xs font-black bg-transparent border border-emerald-500 text-emerald-500 hover:bg-emerald-500/10 cursor-pointer"
+                              className="w-full py-1 rounded-lg text-[11px] font-semibold bg-emerald-600 text-white hover:bg-emerald-500 cursor-pointer"
                             >
-                              Salvar Meta
+                              Salvar
                             </button>
                           </div>
                         ) : (
-                          <div className={`mt-2.5 pt-2 border-t ${dividerBorder} text-[10px] font-semibold ${mutedText} flex items-center justify-between`}>
-                            <span>
-                              {isGoalReached
-                                ? '🎉 Meta batida com saldo positivo!'
-                                : `Falta ${fmtMoney(remainingToGoal)} de saldo`}
-                            </span>
-                            {!isGoalReached && (
-                              <span className="font-bold text-[#FF6A1A]">
-                                {fmtCurrencyExact(requiredDailyToReachGoal)}/dia
-                              </span>
-                            )}
+                          <div className={`mt-1 text-[10px] sm:text-[11px] tabular-nums truncate ${mutedText}`}>
+                            {isGoalReached
+                              ? 'Meta atingida!'
+                              : `Falta ${fmtMoney(remainingToGoal)} · ${fmtMoney(requiredDailyToReachGoal)}/d`}
                           </div>
                         )}
                       </div>
@@ -12311,95 +12192,106 @@ export default function App() {
                 <AccountBalanceStrip
                   isDark={isDark}
                   summary={accountsSummary}
+                  compact
                   onManageAccounts={() => setActiveTab('settings')}
                   onOpenTransfer={handleOpenTransferModal}
                 />
 
-                {/* SEÇÃO DE PROJEÇÃO / FATURAMENTO FUTURO PREVISTO DO MÊS (Minimalista sem fundo) */}
-                <div className="rounded-2xl p-4 sm:p-5 bg-transparent border border-sky-500/35 transition-all">
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div className="flex items-center gap-3">
-                      <div className="w-10 h-10 rounded-xl bg-transparent border border-sky-500/40 flex items-center justify-center text-sky-400 shrink-0">
-                        <Sparkles className="w-5 h-5" />
-                      </div>
-                      <div>
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className={`text-xs sm:text-sm font-black ${primaryText}`}>
-                            Faturamento Futuro Previsto ({selectedMonthFinancials.formattedLabel})
-                          </span>
-                          <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-md bg-transparent text-sky-500 dark:text-sky-400 border border-sky-500/40">
-                            {selectedMonthFinancials.allProjectedPendingCount} futuro{selectedMonthFinancials.allProjectedPendingCount === 1 ? '' : 's'} no total
-                          </span>
-                        </div>
-                        <p className={`text-xs mt-0.5 ${mutedText}`}>
-                          Ganhos reais ({fmtCurrencyExact(selectedMonthFinancials.totalRevenue)}) + Previsto no mês ({fmtCurrencyExact(selectedMonthFinancials.projectedPendingRevenue)}) ={' '}
-                          <strong className="text-sky-500 dark:text-sky-400 font-black">
-                            Projeção Total: {fmtCurrencyExact(selectedMonthFinancials.projectedTotalRevenue)}
-                          </strong>
-                          {selectedMonthFinancials.projectedDebitedRevenue > 0 && (
-                            <span className="block text-[11px] mt-0.5 text-amber-500 dark:text-amber-300">
-                              Já debitado pelos dias passados: -{fmtCurrencyExact(selectedMonthFinancials.projectedDebitedRevenue)} (de {fmtCurrencyExact(selectedMonthFinancials.projectedInitialRevenue)} criados)
-                            </span>
-                          )}
-                          {selectedMonthFinancials.allProjectedPendingCount > 0 &&
-                            selectedMonthFinancials.allProjectedPendingRevenue > selectedMonthFinancials.projectedPendingRevenue && (
-                              <span className="block text-[11px] mt-0.5 text-sky-500 dark:text-sky-300 font-bold">
-                                Saldo futuro programado para próximos meses (ex: Jan/2027): {fmtCurrencyExact(selectedMonthFinancials.allProjectedPendingRevenue)} ({selectedMonthFinancials.allProjectedPendingCount} agendado{selectedMonthFinancials.allProjectedPendingCount === 1 ? '' : 's'})
-                              </span>
-                            )}
-                        </p>
-                      </div>
+                {/* SEÇÃO DE PROJEÇÃO / FATURAMENTO FUTURO PREVISTO (compacto & premium) */}
+                <div
+                  className={`rounded-xl border p-3 sm:p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
+                    isDark
+                      ? 'bg-sky-500/[0.05] border-sky-500/20'
+                      : 'bg-sky-50/60 border-sky-200/80'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <Sparkles className="w-3.5 h-3.5 text-sky-500 dark:text-sky-400 shrink-0" />
+                      <span className={`text-xs font-semibold ${primaryText}`}>
+                        Faturamento futuro previsto
+                      </span>
+                      <span className={`text-[11px] tabular-nums ${mutedText}`}>
+                        · {selectedMonthFinancials.formattedLabel} ({selectedMonthFinancials.allProjectedPendingCount} pendente{selectedMonthFinancials.allProjectedPendingCount === 1 ? '' : 's'})
+                      </span>
                     </div>
+                    <p className={`text-[11px] mt-1 tabular-nums leading-relaxed ${mutedText}`}>
+                      Real {fmtCurrencyExact(selectedMonthFinancials.totalRevenue)} + Previsto {fmtCurrencyExact(selectedMonthFinancials.projectedPendingRevenue)} ={' '}
+                      <strong className="text-sky-600 dark:text-sky-400 font-semibold">
+                        {fmtCurrencyExact(selectedMonthFinancials.projectedTotalRevenue)}
+                      </strong>
+                      {selectedMonthFinancials.projectedDebitedRevenue > 0 && (
+                        <span className="block text-[10px] mt-0.5 text-amber-500">
+                          Já debitado: −{fmtCurrencyExact(selectedMonthFinancials.projectedDebitedRevenue)} (de {fmtCurrencyExact(selectedMonthFinancials.projectedInitialRevenue)})
+                        </span>
+                      )}
+                      {selectedMonthFinancials.allProjectedPendingCount > 0 &&
+                        selectedMonthFinancials.allProjectedPendingRevenue > selectedMonthFinancials.projectedPendingRevenue && (
+                          <span className="block text-[10px] mt-0.5 text-sky-600 dark:text-sky-300 font-medium">
+                            Total pendente incl. próximos meses: {fmtCurrencyExact(selectedMonthFinancials.allProjectedPendingRevenue)}
+                          </span>
+                        )}
+                    </p>
+                  </div>
 
-                    <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                      <button
-                        type="button"
-                        onClick={() => openNewProjectedRevenueModal()}
-                        className="px-3 py-2 rounded-xl text-xs font-black bg-transparent border border-[#FF6A1A]/60 text-[#FF6A1A] hover:bg-[#FF6A1A]/10 cursor-pointer transition-all flex items-center gap-1.5"
-                      >
-                        <Plus className="w-4 h-4 stroke-[2.5]" />
-                        <span>Lançar Faturamento Futuro</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setProjectedScopeMode('all');
-                          setBillingSubTab('projecao');
-                        }}
-                        className={`px-3 py-2 rounded-xl text-xs font-bold bg-transparent border ${dividerBorder} hover:border-sky-500 text-sky-500 dark:text-sky-400 cursor-pointer transition-all flex items-center gap-1`}
-                      >
-                        <span>Ver Previsões</span>
-                        <ArrowRight className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => openNewProjectedRevenueModal()}
+                      className="h-8 px-2.5 rounded-lg text-[11px] font-semibold bg-[#FF6A1A] hover:bg-[#e85d12] text-white cursor-pointer transition-colors flex items-center gap-1"
+                    >
+                      <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                      <span>Lançar futuro</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setProjectedScopeMode('all');
+                        setBillingSubTab('projecao');
+                      }}
+                      className={`h-8 px-2.5 rounded-lg text-[11px] font-medium border cursor-pointer transition-colors flex items-center gap-1 ${subtleBorder} ${tileBg} text-sky-600 dark:text-sky-400 hover:border-sky-500/50`}
+                    >
+                      <span>Ver previsões</span>
+                      <ArrowRight className="w-3 h-3" />
+                    </button>
                   </div>
                 </div>
 
                 {/* 3. FAIXA OPERACIONAL RESUMIDA DO MÊS */}
-                <div className={`rounded-2xl p-3 sm:p-4 flex flex-wrap items-center justify-around gap-2 text-xs bg-transparent border ${dividerBorder}`}>
-                  <div className="flex items-center gap-1.5">
-                    <span className={mutedText}>Dias Trabalhados:</span>
-                    <strong className={`${primaryText} font-black`}>{selectedMonthFinancials.activeDays} dias</strong>
+                <div className={`grid grid-cols-3 sm:grid-cols-5 gap-2 py-2.5 border-y ${subtleBorder} text-center`}>
+                  <div className="min-w-0">
+                    <span className={`block text-[10px] font-medium ${mutedText}`}>Dias</span>
+                    <strong className={`text-xs sm:text-sm font-semibold tabular-nums ${primaryText}`}>
+                      {selectedMonthFinancials.activeDays}d
+                    </strong>
                   </div>
-                  <div className="flex items-center gap-1.5">
-                    <span className={mutedText}>Total Rodado:</span>
-                    <strong className={`${primaryText} font-black`}>{selectedMonthFinancials.totalKm.toLocaleString('pt-BR')} km</strong>
+                  <div className="min-w-0">
+                    <span className={`block text-[10px] font-medium ${mutedText}`}>Rodado</span>
+                    <strong className={`text-xs sm:text-sm font-semibold tabular-nums ${primaryText}`}>
+                      {selectedMonthFinancials.totalKm.toLocaleString('pt-BR')} km
+                    </strong>
                   </div>
-                  <div className="flex items-center gap-1.5">
-                    <span className={mutedText}>Horas em Rota:</span>
-                    <strong className={`${primaryText} font-black`}>{selectedMonthFinancials.totalHours.toFixed(1)}h</strong>
+                  <div className="min-w-0">
+                    <span className={`block text-[10px] font-medium ${mutedText}`}>Horas</span>
+                    <strong className={`text-xs sm:text-sm font-semibold tabular-nums ${primaryText}`}>
+                      {selectedMonthFinancials.totalHours.toFixed(1)}h
+                    </strong>
                   </div>
-                  <div className="flex items-center gap-1.5">
-                    <span className={mutedText}>Rendimento/KM:</span>
-                    <strong className="text-[#FF6A1A] font-black">{fmtMoney(selectedMonthFinancials.avgPerKm)}/km</strong>
+                  <div className="min-w-0">
+                    <span className={`block text-[10px] font-medium ${mutedText}`}>Por km</span>
+                    <strong className="text-xs sm:text-sm font-semibold tabular-nums text-[#FF6A1A]">
+                      {fmtMoney(selectedMonthFinancials.avgPerKm)}
+                    </strong>
                   </div>
-                  <div className="flex items-center gap-1.5">
-                    <span className={mutedText}>Rendimento/Hora:</span>
-                    <strong className="text-emerald-500 dark:text-emerald-400 font-black">{fmtMoney(selectedMonthFinancials.avgPerHour)}/h</strong>
+                  <div className="min-w-0">
+                    <span className={`block text-[10px] font-medium ${mutedText}`}>Por hora</span>
+                    <strong className="text-xs sm:text-sm font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
+                      {fmtMoney(selectedMonthFinancials.avgPerHour)}
+                    </strong>
                   </div>
                 </div>
 
-                {/* SEÇÃO DETALHADA DE RECONCILIAÇÃO FINANCEIRA: SALDO DO MÊS VS. PROVISÃO DA CASA E MOTO (Sem card pesado externo) */}
+                {/* PROVISÃO DAS CONTAS DA CASA & SALDO LIVRE (compacto & premium) */}
                 {(() => {
                   const houseMonthly = financialIntelligence.monthlyHouseholdCost;
                   const houseRemaining = financialIntelligence.monthlyHouseholdRemaining;
@@ -12419,450 +12311,187 @@ export default function App() {
                   const dailyNeededToCoverHouse = missingForHouse > 0 ? missingForHouse / remainingWorkDays : 0;
 
                   return (
-                    <div className={`py-5 border-y ${dividerBorder} text-xs flex flex-col gap-4`}>
-                      {/* Topo da Seção: Título, Status e Botões de Atalho */}
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
-                        <div className="flex items-start sm:items-center gap-2.5 flex-wrap">
-                          <span className="w-8 h-8 rounded-xl bg-transparent text-blue-400 border border-blue-500/40 flex items-center justify-center text-base shrink-0">
-                            🏠
-                          </span>
-                          <div>
-                            <div className="flex items-center gap-2 flex-wrap">
-                              <h3 className="text-xs sm:text-sm font-black uppercase tracking-wider text-blue-500 dark:text-blue-400">
-                                Provisão das Contas da Casa & Saldo 100% Livre
-                              </h3>
-                              <span className={`text-[10px] font-black px-2 py-0.5 rounded-md bg-transparent border ${
-                                isCovered
-                                  ? 'text-emerald-500 dark:text-emerald-400 border-emerald-500/40'
-                                  : 'text-amber-500 dark:text-amber-400 border-amber-500/40'
-                              }`}>
-                                {isCovered
-                                  ? (houseRemaining === 0 ? '✅ Contas da Casa 100% Quitadas no Mês!' : '✅ Contas Restantes da Casa Cobertas!')
-                                  : `⏳ ${houseCoveragePct}% das Contas da Casa Coberto`}
-                              </span>
-                            </div>
-                            <p className={`text-[11px] mt-0.5 ${mutedText}`}>
-                              Mostra quanto sobra livre no seu bolso após descontar do seu <strong>Saldo Atual do Mês</strong> as contas fixas que ainda restam pagar neste mês.
-                            </p>
-                          </div>
+                    <section className={`pt-4 border-t ${subtleBorder} flex flex-col gap-3`}>
+                      {/* Cabeçalho enxuto */}
+                      <div className="flex items-start justify-between gap-2.5 flex-wrap">
+                        <div className="min-w-0">
+                          <h3 className={`text-[15px] font-semibold tracking-tight leading-snug ${primaryText}`}>
+                            Provisão da Casa & Saldo Livre
+                          </h3>
+                          <p className={`text-[11px] mt-0.5 leading-snug ${mutedText}`}>
+                            {isCovered
+                              ? houseRemaining === 0
+                                ? 'Contas da casa 100% quitadas neste mês.'
+                                : 'Seu saldo atual cobre as contas restantes da casa.'
+                              : `${houseCoveragePct}% coberto · falta ${fmtMoney(missingForHouse)} para quitar a casa.`}
+                          </p>
                         </div>
 
-                        <div className="flex items-center gap-1.5 self-start sm:self-auto shrink-0">
+                        <div className="flex items-center gap-1.5 shrink-0">
                           <button
                             type="button"
                             onClick={() => setBillingSubTab('despesas_casa')}
-                            className="px-2.5 py-1.5 rounded-xl text-[10px] font-black bg-transparent text-blue-500 dark:text-blue-400 hover:bg-blue-500/10 border border-blue-500/40 transition-colors cursor-pointer"
+                            className={`h-7 px-2.5 rounded-lg text-[11px] font-medium border cursor-pointer transition-colors ${subtleBorder} ${tileBg} text-sky-600 dark:text-sky-400 hover:border-sky-500/50`}
                           >
-                            🏠 Editar Contas da Casa ↗
+                            Casa
                           </button>
                           <button
                             type="button"
                             onClick={() => setBillingSubTab('despesas_moto')}
-                            className="px-2.5 py-1.5 rounded-xl text-[10px] font-black bg-transparent text-[#FF6A1A] hover:bg-[#FF6A1A]/10 border border-[#FF6A1A]/40 transition-colors cursor-pointer"
+                            className={`h-7 px-2.5 rounded-lg text-[11px] font-medium border cursor-pointer transition-colors ${subtleBorder} ${tileBg} text-[#FF6A1A] hover:border-[#FF6A1A]/50`}
                           >
-                            🏍️ Despesas da Moto ↗
+                            Moto
                           </button>
                         </div>
                       </div>
 
-                      {/* Grid da Equação Matemática Passo a Passo (Sub-cards sem fundo) */}
-                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
-                        {/* Bloco 1: Saldo Atual do Mês */}
-                        <div className={`rounded-xl p-3 bg-transparent border ${dividerBorder}`}>
-                          <div className={`text-[10px] font-bold uppercase ${mutedText}`}>
-                            1. Saldo Atual em {selectedMonthFinancials.formattedLabel}
+                      {/* Grid compacto 2x2 no celular / 4 colunas no desktop */}
+                      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-2.5">
+                        {/* 1. Saldo do mês */}
+                        <div className={`rounded-xl border p-2.5 sm:p-3 min-w-0 ${subtleBorder} ${tileBg}`}>
+                          <div className={`text-[11px] font-medium truncate ${mutedText}`}>
+                            Saldo · {selectedMonthFinancials.formattedLabel}
                           </div>
-                          <div className={`text-base sm:text-lg font-black tabular-nums mt-0.5 ${
-                            curBal >= 0 ? 'text-emerald-500 dark:text-emerald-400' : 'text-rose-500 dark:text-rose-400'
-                          }`}>
+                          <div
+                            className={`mt-1 text-base sm:text-lg font-semibold tracking-tight tabular-nums truncate ${
+                              curBal >= 0
+                                ? primaryText
+                                : 'text-rose-600 dark:text-rose-400'
+                            }`}
+                          >
                             <AnimatedNumber value={curBal} formatter={fmtMoney} />
                           </div>
-                          <div className={`text-[10px] mt-1 ${mutedText}`}>
-                            Ganhos ({fmtMoney(selectedMonthFinancials.totalRevenue)}) − Gastos lançados ({fmtMoney(selectedMonthFinancials.totalExpenses)})
+                          <div className={`mt-0.5 text-[10px] sm:text-[11px] truncate tabular-nums ${mutedText}`}>
+                            {fmtMoney(selectedMonthFinancials.totalRevenue)} − {fmtMoney(selectedMonthFinancials.totalExpenses)}
                           </div>
                         </div>
 
-                        {/* Bloco 2: Provisão Mensal das Contas da Casa Restantes */}
-                        <div className="rounded-xl p-3 bg-transparent border border-blue-500/35">
-                          <div className="text-[10px] font-bold uppercase text-blue-500 dark:text-blue-400 flex items-center justify-between">
-                            <span>2. (−) Contas da Casa a Pagar</span>
-                            <span>{financialIntelligence.householdPaidCount}/{financialIntelligence.activeHouseholdExpenses.length} quitadas</span>
+                        {/* 2. Casa a pagar */}
+                        <div className={`rounded-xl border p-2.5 sm:p-3 min-w-0 ${subtleBorder} ${tileBg}`}>
+                          <div className={`text-[11px] font-medium truncate ${mutedText}`}>
+                            (−) Casa a pagar
                           </div>
-                          <div className="text-base sm:text-lg font-black tabular-nums text-blue-500 dark:text-blue-400 mt-0.5">
+                          <div className="mt-1 text-base sm:text-lg font-semibold tracking-tight tabular-nums truncate text-sky-600 dark:text-sky-400">
                             <AnimatedNumber value={houseRemaining} formatter={v => `- ${fmtCurrencyExact(v)}`} />
                           </div>
-                          <div className={`text-[10px] mt-1 ${mutedText}`}>
-                            {housePaid > 0
-                              ? `${fmtMoney(housePaid)} já quitado no mês · Orçamento total: ${fmtMoney(houseMonthly)}`
-                              : `Rateio: ${fmtCurrencyExact(financialIntelligence.dailyHouseholdReserve)}/dia útil (${financialIntelligence.workDaysPerMonth} dias)`}
+                          <div className={`mt-0.5 text-[10px] sm:text-[11px] truncate tabular-nums ${mutedText}`}>
+                            {financialIntelligence.householdPaidCount}/{financialIntelligence.activeHouseholdExpenses.length} quit. · Orç. {fmtMoney(houseMonthly)}
                           </div>
                         </div>
 
-                        {/* Bloco 3: Resultado = Saldo 100% Livre (Após Moto + Casa) */}
-                        <div className={`rounded-xl p-3 bg-transparent border ${
-                          isCovered
-                            ? 'border-emerald-500/40'
-                            : 'border-rose-500/40'
-                        }`}>
-                          <div className={`text-[10px] font-black uppercase ${
-                            isCovered ? 'text-emerald-500 dark:text-emerald-400' : 'text-rose-500 dark:text-rose-400'
-                          }`}>
-                            3. (=) Saldo 100% Livre no Bolso
+                        {/* 3. Saldo livre no bolso */}
+                        <div
+                          className={`rounded-xl border p-2.5 sm:p-3 min-w-0 ${
+                            isCovered
+                              ? isDark
+                                ? 'bg-emerald-500/[0.06] border-emerald-500/20'
+                                : 'bg-emerald-50/70 border-emerald-200/70'
+                              : isDark
+                              ? 'bg-rose-500/[0.06] border-rose-500/20'
+                              : 'bg-rose-50/70 border-rose-200/70'
+                          }`}
+                        >
+                          <div className={`text-[11px] font-medium truncate ${mutedText}`}>
+                            (=) Saldo livre
                           </div>
-                          <div className={`text-base sm:text-lg font-black tabular-nums mt-0.5 ${
-                            isCovered ? 'text-emerald-500 dark:text-emerald-400' : 'text-rose-500 dark:text-rose-400'
-                          }`}>
+                          <div
+                            className={`mt-1 text-base sm:text-lg font-semibold tracking-tight tabular-nums truncate ${
+                              isCovered
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-rose-600 dark:text-rose-400'
+                            }`}
+                          >
                             <AnimatedNumber value={netAfterHouse} formatter={fmtMoney} />
                           </div>
-                          <div className={`text-[10px] mt-1 font-semibold ${
-                            isCovered ? 'text-emerald-600 dark:text-emerald-300/90' : 'text-rose-600 dark:text-rose-300/90'
-                          }`}>
+                          <div className={`mt-0.5 text-[10px] sm:text-[11px] truncate tabular-nums ${mutedText}`}>
                             {isCovered
-                              ? (houseRemaining === 0
-                                  ? '🎉 Todas as contas da casa do mês estão pagas! Saldo 100% livre!'
-                                  : 'Saldo suficiente para quitar todas as contas restantes da casa!')
-                              : `Faltam ${fmtMoney(missingForHouse)} para quitar as contas restantes da casa`}
+                              ? houseRemaining === 0
+                                ? 'Tudo pago no mês'
+                                : 'Cobre a casa'
+                              : `Falta ${fmtMoney(missingForHouse)}`}
                           </div>
                         </div>
 
-                        {/* Bloco 4: Ritmo Necessário & Reserva da Moto */}
-                        <div className={`rounded-xl p-3 bg-transparent border ${dividerBorder}`}>
-                          <div className={`text-[10px] font-bold uppercase ${mutedText}`}>
-                            4. Meta p/ Quitar Casa no Mês
+                        {/* 4. Meta diária p/ quitar casa */}
+                        <div className={`rounded-xl border p-2.5 sm:p-3 min-w-0 ${subtleBorder} ${tileBg}`}>
+                          <div className={`text-[11px] font-medium truncate ${mutedText}`}>
+                            Meta p/ quitar / dia
                           </div>
-                          <div className="text-base sm:text-lg font-black tabular-nums text-[#FF6A1A] mt-0.5">
-                            {houseRemaining === 0 ? 'R$ 0,00/dia' : `${fmtCurrencyExact(dailyNeededToCoverHouse)}/dia`}
+                          <div className="mt-1 text-base sm:text-lg font-semibold tracking-tight tabular-nums truncate text-[#FF6A1A]">
+                            {houseRemaining === 0 ? 'R$ 0,00' : fmtCurrencyExact(dailyNeededToCoverHouse)}
                           </div>
-                          <div className={`text-[10px] mt-1 ${mutedText}`}>
+                          <div className={`mt-0.5 text-[10px] sm:text-[11px] truncate tabular-nums ${mutedText}`}>
                             {houseRemaining === 0
-                              ? 'Contas da casa 100% concluídas neste mês!'
-                              : `Nos próximos ~${remainingWorkDays} dias úteis (${fmtCurrencyExact(houseRemaining)} restante)`}
+                              ? 'Concluído'
+                              : `~${remainingWorkDays} dias restantes`}
                           </div>
                         </div>
                       </div>
 
-                      {/* Barra de Progresso da Cobertura das Contas da Casa (Animada) */}
+                      {/* Barra fina de cobertura das contas da casa */}
                       <div>
-                        <div className="flex items-center justify-between text-[10px] font-bold mb-1">
-                          <span className={mutedText}>
-                            Progresso para cobrir o custo de vida da casa ({fmtMoney(Math.max(0, curBal))} de {fmtMoney(houseMonthly)})
+                        <div className={`flex items-center justify-between text-[11px] mb-1.5 tabular-nums ${mutedText}`}>
+                          <span>
+                            Cobertura da casa ({fmtMoney(Math.max(0, curBal))} de {fmtMoney(houseMonthly)})
                           </span>
-                          <span className={isCovered ? 'text-emerald-500 dark:text-emerald-400 font-black' : 'text-blue-500 dark:text-blue-400 font-black'}>
+                          <span
+                            className={`font-semibold ${
+                              isCovered ? 'text-emerald-600 dark:text-emerald-400' : 'text-sky-600 dark:text-sky-400'
+                            }`}
+                          >
                             {houseCoveragePct}%
                           </span>
                         </div>
-                        <div className={`w-full h-2 rounded-full overflow-hidden ${isDark ? 'bg-neutral-900' : 'bg-slate-200'}`}>
+                        <div className={`w-full h-1.5 rounded-full overflow-hidden ${trackBg}`}>
                           <div
                             className={`h-full rounded-full dashboard-progress-fill ${
-                              isCovered ? 'bg-emerald-400' : 'bg-gradient-to-r from-blue-500 to-sky-400'
+                              isCovered ? 'bg-emerald-500' : 'bg-sky-500'
                             }`}
                             style={{ width: `${houseCoveragePct}%` }}
                           />
                         </div>
                       </div>
 
-                      {/* Lista Rápida das Contas da Casa que compõem a Provisão + Explicação do Valor */}
-                      <div className={`pt-2 border-t ${dividerBorder} flex flex-col gap-2`}>
-                        <div className="flex items-center justify-between flex-wrap gap-1">
-                          <span className={`text-[10px] font-black uppercase tracking-wider ${mutedText}`}>
-                            Contas da Casa incluídas nesta provisão ({fmtCurrencyExact(houseMonthly)}/mês · + Reserva Moto {fmtCurrencyExact(bikeMonthly)}/mês):
+                      {/* Contas incluídas na provisão */}
+                      {financialIntelligence.activeHouseholdExpenses.length > 0 && (
+                        <div className="flex flex-col gap-1.5">
+                          <span className={`text-[11px] font-medium tabular-nums ${mutedText}`}>
+                            Incluídas ({fmtCurrencyExact(houseMonthly)} casa · {fmtCurrencyExact(bikeMonthly)} moto)
                           </span>
-                        </div>
-
-                        <div className="flex flex-wrap gap-1.5">
-                          {financialIntelligence.activeHouseholdExpenses.map(item => (
-                            <button
-                              key={'pill_house_' + item.id}
-                              type="button"
-                              onClick={() => {
-                                setBillingSubTab('despesas_casa');
-                                openEditHouseholdExpenseModal(item);
-                              }}
-                              className={`px-2.5 py-1 rounded-lg text-[10px] font-bold bg-transparent border flex items-center gap-1.5 cursor-pointer transition-colors hover:border-blue-400 ${dividerBorder} ${secondaryText}`}
-                              title="Clique para editar o valor desta conta da casa"
-                            >
-                              <span>{item.icon || '🏠'}</span>
-                              <span>{item.name}:</span>
-                              <strong className="text-blue-500 dark:text-blue-400 tabular-nums">{fmtMoney(item.monthlyAmount)}</strong>
-                            </button>
-                          ))}
-                        </div>
-
-                        {!isCovered && (
-                          <div className={`p-2.5 rounded-xl bg-transparent border text-[11px] leading-relaxed ${
-                            isDark ? 'border-amber-500/30 text-amber-200/90' : 'border-amber-300 text-amber-900'
-                          }`}>
-                            💡 <strong>Por que o Saldo 100% Livre está em {fmtMoney(netAfterHouse)}?</strong> Porque o aplicativo já abate antecipadamente todas as suas contas fixas da casa do mês inteiro (<strong>{fmtMoney(houseMonthly)}</strong>) sobre o seu Saldo Atual acumulado até hoje (<strong>{fmtMoney(curBal)}</strong>). À medida que você lançar novas corridas ao longo do mês, esse valor negativo vai subindo até zerar e virar lucro positivo 100% livre!
+                          <div className="flex flex-wrap gap-1.5">
+                            {financialIntelligence.activeHouseholdExpenses.map(item => (
+                              <button
+                                key={'pill_house_' + item.id}
+                                type="button"
+                                onClick={() => {
+                                  setBillingSubTab('despesas_casa');
+                                  openEditHouseholdExpenseModal(item);
+                                }}
+                                className={`h-7 px-2.5 rounded-lg text-[11px] font-medium border flex items-center gap-1.5 cursor-pointer transition-colors hover:border-sky-500/50 ${subtleBorder} ${tileBg} ${secondaryText}`}
+                                title="Clique para editar esta conta da casa"
+                              >
+                                <span className="text-xs">{item.icon || '🏠'}</span>
+                                <span>{item.name}</span>
+                                <strong className="text-sky-600 dark:text-sky-400 tabular-nums font-semibold">
+                                  {fmtMoney(item.monthlyAmount)}
+                                </strong>
+                              </button>
+                            ))}
                           </div>
-                        )}
-                      </div>
-                    </div>
+                        </div>
+                      )}
+
+                      {!isCovered && (
+                        <p className={`text-[11px] leading-relaxed ${mutedText}`}>
+                          O saldo livre já desconta antecipadamente as contas fixas restantes da casa ({fmtMoney(houseRemaining)}). Conforme novos ganhos entrarem no mês, o valor sobe até ficar positivo.
+                        </p>
+                      )}
+                    </section>
                   );
                 })()}
-
-                {/* 4. CAMPO PRINCIPAL: TODOS OS GANHOS DO MÊS (LISTA ABERTA COM FILTROS SEM CARD PESADO) */}
-                <div>
-                  {/* Cabeçalho da Lista */}
-                  <div className={`flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b ${dividerBorder}`}>
-                    <div>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <h2 className="text-base sm:text-lg font-black flex items-center gap-2">
-                          <span>Todos os Ganhos de {selectedMonthFinancials.formattedLabel}</span>
-                        </h2>
-                        <span className="text-xs font-black px-2.5 py-0.5 rounded-full bg-transparent text-[#FF6A1A] border border-[#FF6A1A]/40 tabular-nums">
-                          {selectedMonthFinancials.entries.length} registro(s)
-                        </span>
-                      </div>
-                      <p className={`text-xs mt-0.5 ${mutedText}`}>
-                        Extrato detalhado de cada corrida ou entrega lançada neste mês
-                      </p>
-                    </div>
-
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <button
-                        type="button"
-                        onClick={() => openNewEntryModal('ganho', true)}
-                        className="px-3.5 py-2 rounded-xl text-xs font-black bg-transparent border border-[#FF6A1A]/60 text-[#FF6A1A] hover:bg-[#FF6A1A]/10 transition-colors flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Plus className="w-3.5 h-3.5 stroke-[3]" />
-                        <span>Novo Ganho</span>
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={() => setShowRelatorioMeiModal(true)}
-                        className="px-3 py-2 rounded-xl text-xs font-bold bg-transparent text-purple-500 dark:text-purple-300 border border-purple-500/40 hover:bg-purple-500/10 transition-colors flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <Printer className="w-3.5 h-3.5 text-purple-500 dark:text-purple-400" />
-                        <span>PDF / MEI</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* Filtro por App e Ordenação */}
-                  <div className="my-3.5 flex flex-col md:flex-row md:items-center justify-between gap-2.5">
-                    {/* Filtro por Aplicativo */}
-                    <div className="flex items-center gap-1.5 overflow-x-auto max-w-full no-scrollbar pb-1">
-                      <button
-                        type="button"
-                        onClick={() => setFinanceAppFilter('all')}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer shrink-0 bg-transparent border ${
-                          financeAppFilter === 'all'
-                            ? 'border-[#FF6A1A] text-[#FF6A1A]'
-                            : `${dividerBorder} ${mutedText} hover:text-current`
-                        }`}
-                      >
-                        Todos ({selectedMonthFinancials.entries.length})
-                      </button>
-                      {allApps.map(app => {
-                        const countInMonth = selectedMonthFinancials.entries.filter(
-                          e => e.app === app.id || e.app?.toLowerCase() === app.name.toLowerCase()
-                        ).length;
-                        if (countInMonth === 0) return null;
-                        return (
-                          <button
-                            key={app.id}
-                            type="button"
-                            onClick={() => setFinanceAppFilter(app.id)}
-                            className={`px-3 py-1.5 rounded-xl text-xs font-bold transition-colors cursor-pointer shrink-0 flex items-center gap-1.5 bg-transparent border ${
-                              financeAppFilter === app.id
-                                ? 'border-[#FF6A1A] text-[#FF6A1A]'
-                                : `${dividerBorder} ${mutedText} hover:text-current`
-                            }`}
-                          >
-                            <span>{app.icon}</span>
-                            <span>{app.name}</span>
-                            <span className="opacity-70 text-[10px]">({countInMonth})</span>
-                          </button>
-                        );
-                      })}
-                    </div>
-
-                    {/* Ordenação */}
-                    <div className="flex items-center gap-2 shrink-0 self-end md:self-auto">
-                      <span className={`text-[11px] font-bold ${mutedText}`}>Ordenar:</span>
-                      <select
-                        value={financeSortOrder}
-                        onChange={e => setFinanceSortOrder(e.target.value as any)}
-                        className={`px-2.5 py-1.5 rounded-xl text-xs font-bold outline-none cursor-pointer ${inputSurface}`}
-                      >
-                        <option value="date_desc">Mais Recentes</option>
-                        <option value="val_desc">Maior Valor</option>
-                        <option value="val_asc">Menor Valor</option>
-                      </select>
-                    </div>
-                  </div>
-
-                  {/* Lista de Ganhos Filtrados */}
-                  {(() => {
-                    const filtered = selectedMonthFinancials.entries.filter(e => {
-                      if (financeAppFilter === 'all') return true;
-                      return e.app === financeAppFilter || e.app?.toLowerCase() === financeAppFilter.toLowerCase();
-                    });
-
-                    const sorted = [...filtered].sort((a, b) => {
-                      if (financeSortOrder === 'val_desc') {
-                        return (Number(b.revenue) || 0) - (Number(a.revenue) || 0);
-                      }
-                      if (financeSortOrder === 'val_asc') {
-                        return (Number(a.revenue) || 0) - (Number(b.revenue) || 0);
-                      }
-                      return (b.date || '').localeCompare(a.date || '') || Number(b.id) - Number(a.id);
-                    });
-
-                    if (sorted.length === 0) {
-                      return (
-                        <div className={`p-8 rounded-2xl bg-transparent border border-dashed ${dividerBorder} text-center flex flex-col items-center justify-center gap-3 my-2`}>
-                          <div className="w-12 h-12 rounded-2xl bg-transparent border border-[#FF6A1A]/40 text-[#FF6A1A] flex items-center justify-center">
-                            <Fuel className="w-6 h-6" />
-                          </div>
-                          <div>
-                            <h3 className="text-sm font-bold">
-                              Nenhum ganho encontrado para {selectedMonthFinancials.formattedLabel}
-                            </h3>
-                            <p className={`text-xs mt-1 max-w-sm ${mutedText}`}>
-                              {financeAppFilter !== 'all'
-                                ? 'Nenhum ganho cadastrado para este aplicativo neste mês.'
-                                : 'Você ainda não registrou nenhuma corrida ou entrega neste mês.'}
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => openNewEntryModal('ganho', true)}
-                            className="px-4 py-2 rounded-xl text-xs font-black bg-transparent border border-[#FF6A1A] text-[#FF6A1A] hover:bg-[#FF6A1A]/10 transition-colors cursor-pointer flex items-center gap-1.5"
-                          >
-                            <Plus className="w-4 h-4" />
-                            <span>Lançar Ganho Flex Neste Mês</span>
-                          </button>
-                        </div>
-                      );
-                    }
-
-                    return (
-                      <div className="flex flex-col gap-2.5 mt-2">
-                        {sorted.map(entry => {
-                          const appInfo = allApps.find(
-                            a => a.id === entry.app || a.name.toLowerCase() === (entry.app || '').toLowerCase()
-                          ) || {
-                            id: entry.app || 'flex',
-                            name: entry.app === 'ajuste' ? 'Ajuste de Saldo' : (entry.app || 'Entregas Flex'),
-                            icon: entry.app === 'ajuste' ? '⚖️' : '📦',
-                          };
-
-                          const shiftLabel = resolveShiftLabel(entry.shift);
-                          const shiftInfo = shiftLabel ? { name: shiftLabel } : null;
-                          const rev = Number(entry.revenue || 0);
-                          const km = Number(entry.km || 0);
-                          const hours = Number(entry.hours || 0);
-                          const ratePerKm = km > 0 ? rev / km : 0;
-
-                          const avgKmBase = Math.max(20, financialIntelligence.dailyKm || 90);
-                          const bikeCostPerKmRide =
-                            (financialIntelligence.dailyFuelCost +
-                              financialIntelligence.dailyMaintReserve +
-                              financialIntelligence.dailyDocsReserve) /
-                            avgKmBase;
-                          const housePersonalPerKmRide =
-                            (financialIntelligence.dailyHouseholdReserve +
-                              financialIntelligence.dailyFoodCost) /
-                            avgKmBase;
-
-                          const rideBikeCost = km > 0 ? km * bikeCostPerKmRide : 0;
-                          const rideHousePersonalCost = km > 0 ? km * housePersonalPerKmRide : 0;
-                          const netAfterBike = rev - rideBikeCost;
-                          const netAfterBikeAndHouse = netAfterBike - rideHousePersonalCost;
-
-                          return (
-                            <div
-                              key={entry.id}
-                              className={`rounded-2xl p-3 sm:p-4 bg-transparent border transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${dividerBorder} hover:border-[#FF6A1A]/50`}
-                            >
-                              {/* Lado Esquerdo: App, Data, Turno */}
-                              <div className="flex items-center gap-3 min-w-0">
-                                <div className={`w-10 h-10 rounded-xl bg-transparent border ${dividerBorder} flex items-center justify-center text-xl shrink-0`}>
-                                  {appInfo.icon}
-                                </div>
-                                <div className="min-w-0">
-                                  <div className="flex items-center gap-2 flex-wrap">
-                                    <span className="text-xs sm:text-sm font-black truncate">
-                                      {appInfo.name}
-                                    </span>
-                                    {shiftInfo && (
-                                      <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded bg-transparent border ${dividerBorder} ${mutedText}`}>
-                                        {shiftInfo.name.split(' ')[0]}
-                                      </span>
-                                    )}
-                                  </div>
-                                  <div className={`text-[11px] font-semibold mt-0.5 ${mutedText} flex items-center gap-2 flex-wrap`}>
-                                    <span>📅 {formatPtBrDate(entry.date)}</span>
-                                    {km > 0 && <span>· {km} km</span>}
-                                    {hours > 0 && <span>· {hours}h</span>}
-                                    {ratePerKm > 0 && <span>· {fmtMoney(ratePerKm)}/km bruto</span>}
-                                  </div>
-                                  {km > 0 && (
-                                    <div className="flex items-center gap-2 flex-wrap mt-1 text-[10px] font-bold">
-                                      <span className="px-1.5 py-0.5 rounded bg-transparent border border-amber-500/35 text-amber-500 dark:text-amber-400 tabular-nums">
-                                        🏍️ Após Moto: {fmtCurrencyExact(netAfterBike)}
-                                      </span>
-                                      <span
-                                        className={`px-1.5 py-0.5 rounded bg-transparent border tabular-nums ${
-                                          netAfterBikeAndHouse >= 0
-                                            ? 'border-emerald-500/35 text-emerald-500 dark:text-emerald-400'
-                                            : 'border-rose-500/35 text-rose-500 dark:text-rose-400'
-                                        }`}
-                                      >
-                                        🏠 Livre (após Moto + Casa/Pessoal): {fmtCurrencyExact(netAfterBikeAndHouse)}
-                                      </span>
-                                    </div>
-                                  )}
-                                </div>
-                              </div>
-
-                              {/* Lado Direito: Valor e Ações */}
-                              <div className={`flex items-center justify-between sm:justify-end gap-3 self-stretch sm:self-auto shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 ${dividerBorder}`}>
-                                <div className="text-right">
-                                  <div className="text-base sm:text-lg font-black text-emerald-500 dark:text-emerald-400 tabular-nums dashboard-number-anim">
-                                    + {fmtMoney(rev)}
-                                  </div>
-                                  <span className={`text-[10px] block ${mutedText}`}>Faturamento bruto</span>
-                                </div>
-
-                                <div className="flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => openEditHistoryItem(entry, 'ganho')}
-                                    className={`p-2 rounded-xl ${mutedText} hover:text-current cursor-pointer transition-colors bg-transparent border ${dividerBorder}`}
-                                    title="Editar corrida"
-                                  >
-                                    <Edit3 className="w-3.5 h-3.5" />
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      persistAndEnqueueWorkManager({
-                                        ...dbState,
-                                        entries: dbState.entries.filter(e => e.id !== entry.id),
-                                        deletedEntryIds: Array.from(
-                                          new Set([...(dbState.deletedEntryIds || []), Number(entry.id)])
-                                        ),
-                                      });
-                                    }}
-                                    className={`p-2 rounded-xl text-rose-500 dark:text-rose-400 hover:text-rose-300 cursor-pointer transition-colors bg-transparent border ${dividerBorder}`}
-                                    title="Excluir corrida"
-                                  >
-                                    <Trash2 className="w-3.5 h-3.5" />
-                                  </button>
-                                </div>
-                              </div>
-                            </div>
-                          );
-                        })}
-                      </div>
-                    );
-                  })()}
-                </div>
               </div>
-            )}
+              );
+            })()}
 
             {/* ================= SUB-ABA: FATURAMENTO FUTURO PREVISTO & PROJEÇÃO (Minimalista AllBlack) ================= */}
             {billingSubTab === 'projecao' && (() => {
@@ -13500,140 +13129,106 @@ export default function App() {
             {/* ================= SUB-ABA: DESPESAS DA MOTO & CUSTOS OPERACIONAIS ================= */}
             {billingSubTab === 'despesas_moto' && (
               <div className="flex flex-col gap-4 sm:gap-6">
-                {/* TOPO: CARDS DE RESUMO DOS CUSTOS OPERACIONAIS DA MOTO */}
-                <div className={`rounded-2xl sm:rounded-3xl p-4 sm:p-6 ${surfaceCard}`}>
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-800/50">
-                    <div>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="w-8 h-8 rounded-xl bg-[#FF6A1A]/15 text-[#FF6A1A] flex items-center justify-center text-lg">
-                          🏍️
-                        </span>
-                        <h2 className="text-base sm:text-lg font-black">
-                          Despesas da Moto & Custos Operacionais
-                        </h2>
-                        <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-md bg-[#FF6A1A]/15 text-[#FF6A1A] border border-[#FF6A1A]/30">
-                          Manutenção, Gasolina & Oficina
-                        </span>
+                {/* TOPO: RESUMO COMPACTO DOS CUSTOS OPERACIONAIS DA MOTO */}
+                {(() => {
+                  const subtleBorder = isDark ? 'border-white/[0.08]' : 'border-slate-200/80';
+                  const tileBg = isDark ? 'bg-white/[0.025]' : 'bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]';
+
+                  return (
+                    <section className={`pb-4 border-b ${dividerBorder} space-y-3`}>
+                      <div className="flex items-start justify-between gap-2.5">
+                        <div className="min-w-0">
+                          <h2 className={`text-[15px] font-semibold tracking-tight leading-snug ${primaryText}`}>
+                            Despesas da Moto
+                          </h2>
+                          <p className={`text-[11px] mt-0.5 leading-snug ${mutedText}`}>
+                            Combustível, manutenção, documentos e revisões rateados por dia
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={openNewBikeExpenseModal}
+                          className="h-8 px-3 rounded-lg text-xs font-semibold bg-[#FF6A1A] hover:bg-[#e85d12] text-white transition-colors cursor-pointer flex items-center gap-1.5 shrink-0 active:scale-[0.98]"
+                        >
+                          <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                          <span>Nova despesa</span>
+                        </button>
                       </div>
-                      <p className={`text-xs mt-1 ${mutedText}`}>
-                        Cadastre combustível, óleo, pneus, kit relação, freios, seguro, IPVA e revisões. O app rateia o valor pelos seus dias de trabalho para você nunca ser pego de surpresa na oficina!
+
+                      {/* Grid compacto 2x2 no celular / 4 colunas no desktop */}
+                      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-2.5">
+                        {/* 1. Total a Pagar */}
+                        <div className={`rounded-xl border p-2.5 sm:p-3 min-w-0 ${subtleBorder} ${tileBg}`}>
+                          <div className={`text-[11px] font-medium truncate ${mutedText}`}>
+                            A pagar no mês
+                          </div>
+                          <div className="mt-1 text-base sm:text-lg font-semibold text-[#FF6A1A] tracking-tight tabular-nums truncate">
+                            {fmtCurrencyExact(financialIntelligence.monthlyBikeRemaining)}
+                          </div>
+                          <div className={`mt-0.5 text-[10px] sm:text-[11px] truncate tabular-nums ${mutedText}`}>
+                            {financialIntelligence.bikePaidCount}/{financialIntelligence.activeBikeExpenses.length} quit. · Orç. {fmtMoney(financialIntelligence.monthlyBikeExpensesTotal)}
+                          </div>
+                        </div>
+
+                        {/* 2. Separar por Dia */}
+                        <div className={`rounded-xl border p-2.5 sm:p-3 min-w-0 ${subtleBorder} ${tileBg}`}>
+                          <div className={`text-[11px] font-medium truncate ${mutedText}`}>
+                            Separar / dia
+                          </div>
+                          <div className="mt-1 text-base sm:text-lg font-semibold text-amber-600 dark:text-amber-400 tracking-tight tabular-nums truncate">
+                            {fmtCurrencyExact(financialIntelligence.dailyBikeRemainingReserve)}
+                          </div>
+                          <div className={`mt-0.5 text-[10px] sm:text-[11px] truncate tabular-nums ${mutedText}`}>
+                            {financialIntelligence.monthlyBikeRemaining === 0
+                              ? '100% quitadas no mês'
+                              : `${financialIntelligence.remainingDaysInMonth}d · ${fmtMoney(financialIntelligence.weeklyBikeRemainingReserve)}/sem`}
+                          </div>
+                        </div>
+
+                        {/* 3. Impacto no Ganho */}
+                        <div className={`rounded-xl border p-2.5 sm:p-3 min-w-0 ${subtleBorder} ${tileBg}`}>
+                          <div className={`text-[11px] font-medium truncate ${mutedText}`}>
+                            Impacto no ganho
+                          </div>
+                          <div className="mt-1 text-base sm:text-lg font-semibold text-orange-600 dark:text-orange-400 tracking-tight tabular-nums truncate">
+                            {financialIntelligence.bikeExpensesPctOfGross}%
+                          </div>
+                          <div className={`mt-0.5 text-[10px] sm:text-[11px] truncate tabular-nums ${mutedText}`}>
+                            Base {fmtCurrencyExact(financialIntelligence.dailyGross)}/dia
+                          </div>
+                        </div>
+
+                        {/* 4. Ponto de Equilíbrio Moto */}
+                        <div
+                          className={`rounded-xl border p-2.5 sm:p-3 min-w-0 ${
+                            isDark
+                              ? 'bg-amber-500/[0.06] border-amber-500/20'
+                              : 'bg-amber-50/70 border-amber-200/80'
+                          }`}
+                        >
+                          <div className={`text-[11px] font-medium truncate ${mutedText}`}>
+                            Equilíbrio moto / dia
+                          </div>
+                          <div className="mt-1 text-base sm:text-lg font-semibold text-amber-600 dark:text-amber-400 tracking-tight tabular-nums truncate">
+                            {fmtCurrencyExact(financialIntelligence.breakEvenBikeDaily)}
+                          </div>
+                          <div className={`mt-0.5 text-[10px] sm:text-[11px] truncate ${mutedText}`}>
+                            Mínimo p/ rodar
+                          </div>
+                        </div>
+                      </div>
+
+                      <p className={`text-[11px] leading-relaxed ${mutedText}`}>
+                        Separando{' '}
+                        <strong className={`font-semibold tabular-nums ${primaryText}`}>
+                          {fmtCurrencyExact(financialIntelligence.dailyBikeExpensesReserve)}/dia
+                        </strong>{' '}
+                        você cobre combustível, manutenção e documentos sem surpresas na oficina.
                       </p>
-                    </div>
-
-                    <div className="flex items-center gap-2 flex-wrap self-start sm:self-auto">
-                      <button
-                        type="button"
-                        onClick={openNewBikeExpenseModal}
-                        className="px-3.5 py-2 rounded-xl text-xs font-black bg-[#FF6A1A] hover:bg-[#ff7b33] text-black transition-colors cursor-pointer flex items-center gap-1.5 shadow-md shadow-[#FF6A1A]/20"
-                      >
-                        <Plus className="w-4 h-4 stroke-[3]" />
-                        <span>Nova Despesa da Moto</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* 4 Cards de Métricas da Moto */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mt-4">
-                    {/* 1. Total Mensal da Moto */}
-                    <div className={`rounded-2xl p-3.5 sm:p-4 border-l-4 border-l-[#FF6A1A] ${surfaceSubtle}`}>
-                      <div className="flex items-center justify-between text-xs font-bold mb-1">
-                        <span className="text-[#FF6A1A] flex items-center gap-1.5 font-black">
-                          <span>🏍️</span>
-                          <span>Total Custos Moto a Pagar</span>
-                        </span>
-                        <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-[#FF6A1A]/15 text-[#FF6A1A]">
-                          {financialIntelligence.bikePaidCount}/{financialIntelligence.activeBikeExpenses.length} quitadas
-                        </span>
-                      </div>
-                      <div className="text-xl sm:text-2xl font-black text-[#FF6A1A] tabular-nums">
-                        {fmtCurrencyExact(financialIntelligence.monthlyBikeRemaining)}
-                      </div>
-                      <div className={`text-xs mt-1 font-semibold ${mutedText}`}>
-                        {financialIntelligence.monthlyBikePaid > 0
-                          ? `${fmtMoney(financialIntelligence.monthlyBikePaid)} já quitado · Orçamento: ${fmtMoney(financialIntelligence.monthlyBikeExpensesTotal)}`
-                          : `Orçamento total definido: ${fmtMoney(financialIntelligence.monthlyBikeExpensesTotal)}`}
-                      </div>
-                    </div>
-
-                    {/* 2. Rateio Diário Obrigatório */}
-                    <div className={`rounded-2xl p-3.5 sm:p-4 border-l-4 border-l-amber-500 ${surfaceSubtle}`}>
-                      <div className="flex items-center justify-between text-xs font-bold mb-1">
-                        <span className="text-amber-400 flex items-center gap-1.5 font-black">
-                          <span>📅</span>
-                          <span>Separar por Dia (Restante)</span>
-                        </span>
-                        <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400">
-                          {financialIntelligence.remainingDaysInMonth}{' '}
-                          {financialIntelligence.remainingDaysInMonth === 1 ? 'dia restante' : 'dias restantes'}
-                        </span>
-                      </div>
-                      <div className="text-xl sm:text-2xl font-black text-amber-400 tabular-nums">
-                        {fmtCurrencyExact(financialIntelligence.dailyBikeRemainingReserve)}
-                        <span className="text-xs font-semibold ml-1 text-slate-400">/dia</span>
-                      </div>
-                      <div className={`text-xs mt-1 font-semibold ${mutedText}`}>
-                        {financialIntelligence.monthlyBikeRemaining === 0
-                          ? '🎉 100% dos custos da moto quitados no mês!'
-                          : `${fmtCurrencyExact(financialIntelligence.weeklyBikeRemainingReserve)}/semana restante`}
-                      </div>
-                    </div>
-
-                    {/* 3. % do Faturamento Comprometido */}
-                    <div className={`rounded-2xl p-3.5 sm:p-4 border-l-4 border-l-orange-500 ${surfaceSubtle}`}>
-                      <div className="flex items-center justify-between text-xs font-bold mb-1">
-                        <span className="text-orange-400 flex items-center gap-1.5 font-black">
-                          <span>📊</span>
-                          <span>Impacto no Ganho</span>
-                        </span>
-                        <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-orange-500/15 text-orange-400">
-                          Operação Moto
-                        </span>
-                      </div>
-                      <div className="text-xl sm:text-2xl font-black text-orange-400 tabular-nums">
-                        {financialIntelligence.bikeExpensesPctOfGross}%
-                        <span className="text-xs font-semibold ml-1 text-slate-400">do bruto</span>
-                      </div>
-                      <div className={`text-xs mt-1 font-semibold ${mutedText}`}>
-                        Base de {fmtCurrencyExact(financialIntelligence.dailyGross)}/dia
-                      </div>
-                    </div>
-
-                    {/* 4. Ponto de Equilíbrio da Moto (Break-Even da Moto) */}
-                    <div className="rounded-2xl p-3.5 sm:p-4 border-2 border-amber-500/40 bg-amber-500/10">
-                      <div className="flex items-center justify-between text-xs font-bold mb-1">
-                        <span className="text-amber-400 flex items-center gap-1.5 font-black">
-                          <span>⚖️</span>
-                          <span>Ponto de Equilíbrio Moto</span>
-                        </span>
-                        <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300">
-                          Mínimo
-                        </span>
-                      </div>
-                      <div className="text-xl sm:text-2xl font-black text-amber-400 tabular-nums">
-                        {fmtCurrencyExact(financialIntelligence.breakEvenBikeDaily)}
-                        <span className="text-xs font-semibold ml-1 text-amber-300">/dia</span>
-                      </div>
-                      <div className="text-xs mt-1 font-semibold text-amber-300/90 truncate">
-                        Para não pagar para trabalhar
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Banner Explicativo */}
-                  <div className={`mt-4 p-3.5 sm:p-4 rounded-2xl border text-xs leading-relaxed flex flex-col md:flex-row items-start md:items-center justify-between gap-3 bg-transparent ${dividerBorder}`}>
-                    <div className="flex items-start gap-2.5">
-                      <span className="text-xl shrink-0 mt-0.5">💡</span>
-                      <div>
-                        <strong className="text-[#FF6A1A] block font-black mb-0.5">
-                          O Segredo da Moto Sem Dívidas: Blindagem da Máquina de Fazer Dinheiro
-                        </strong>
-                        <p className={mutedText}>
-                          1. <strong>Combustível & Abastecimento</strong> · 2. <strong>Peças de Desgaste (Óleo, Pneus, Relação, Freios)</strong> · 3. <strong>Documentos & Seguro</strong>. Separando diariamente a reserva da moto de <strong>{fmtCurrencyExact(financialIntelligence.dailyBikeExpensesReserve)}/dia</strong>, você troca peças no prazo correto e nunca para de rodar por falta de dinheiro!
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-                </div>
+                    </section>
+                  );
+                })()}
 
                 {/* FILTRO POR CATEGORIA, MÊS, STATUS E LISTAGEM DAS CONTAS DA MOTO */}
                 <div className={`rounded-2xl sm:rounded-3xl p-4 sm:p-6 ${surfaceCard}`}>
@@ -14194,140 +13789,106 @@ export default function App() {
             {/* ================= SUB-ABA: DESPESAS DA CASA & CUSTO DE VIDA DA FAMÍLIA ================= */}
             {billingSubTab === 'despesas_casa' && (
               <div className="flex flex-col gap-4 sm:gap-6">
-                {/* TOPO: CARDS DE RESUMO DO CUSTO DE VIDA DA CASA */}
-                <div className={`rounded-2xl sm:rounded-3xl p-4 sm:p-6 ${surfaceCard}`}>
-                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-800/50">
-                    <div>
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="w-8 h-8 rounded-xl bg-blue-500/15 text-blue-400 flex items-center justify-center text-lg">
-                          🏠
-                        </span>
-                        <h2 className="text-base sm:text-lg font-black">
-                          Despesas da Casa & Custo de Vida
-                        </h2>
-                        <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-md bg-blue-500/15 text-blue-400 border border-blue-500/30">
-                          Vida Pessoal & Família
-                        </span>
+                {/* TOPO: RESUMO COMPACTO DO CUSTO DE VIDA DA CASA */}
+                {(() => {
+                  const subtleBorder = isDark ? 'border-white/[0.08]' : 'border-slate-200/80';
+                  const tileBg = isDark ? 'bg-white/[0.025]' : 'bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]';
+
+                  return (
+                    <section className={`pb-4 border-b ${dividerBorder} space-y-3`}>
+                      <div className="flex items-start justify-between gap-2.5">
+                        <div className="min-w-0">
+                          <h2 className={`text-[15px] font-semibold tracking-tight leading-snug ${primaryText}`}>
+                            Despesas da Casa
+                          </h2>
+                          <p className={`text-[11px] mt-0.5 leading-snug ${mutedText}`}>
+                            Aluguel, luz, água, internet e mercado rateados por dia trabalhado
+                          </p>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => openNewHouseholdExpenseModal('mensal')}
+                          className="h-8 px-3 rounded-lg text-xs font-semibold bg-sky-600 hover:bg-sky-500 text-white transition-colors cursor-pointer flex items-center gap-1.5 shrink-0 active:scale-[0.98]"
+                        >
+                          <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                          <span>Nova despesa</span>
+                        </button>
                       </div>
-                      <p className={`text-xs mt-1 ${mutedText}`}>
-                        Cadastre aluguel, luz, água, internet, supermercado e outras contas. O app rateia o valor pelos seus dias de trabalho para você nunca passar aperto no final do mês!
+
+                      {/* Grid compacto 2x2 no celular / 4 colunas no desktop */}
+                      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-2.5">
+                        {/* 1. Total a Pagar */}
+                        <div className={`rounded-xl border p-2.5 sm:p-3 min-w-0 ${subtleBorder} ${tileBg}`}>
+                          <div className={`text-[11px] font-medium truncate ${mutedText}`}>
+                            A pagar no mês
+                          </div>
+                          <div className="mt-1 text-base sm:text-lg font-semibold text-sky-600 dark:text-sky-400 tracking-tight tabular-nums truncate">
+                            {fmtCurrencyExact(financialIntelligence.monthlyHouseholdRemaining)}
+                          </div>
+                          <div className={`mt-0.5 text-[10px] sm:text-[11px] truncate tabular-nums ${mutedText}`}>
+                            {financialIntelligence.householdPaidCount}/{financialIntelligence.activeHouseholdExpenses.length} quit. · Orç. {fmtMoney(financialIntelligence.monthlyHouseholdCost)}
+                          </div>
+                        </div>
+
+                        {/* 2. Separar por Dia */}
+                        <div className={`rounded-xl border p-2.5 sm:p-3 min-w-0 ${subtleBorder} ${tileBg}`}>
+                          <div className={`text-[11px] font-medium truncate ${mutedText}`}>
+                            Separar / dia
+                          </div>
+                          <div className="mt-1 text-base sm:text-lg font-semibold text-blue-600 dark:text-blue-400 tracking-tight tabular-nums truncate">
+                            {fmtCurrencyExact(financialIntelligence.dailyHouseholdReserve)}
+                          </div>
+                          <div className={`mt-0.5 text-[10px] sm:text-[11px] truncate tabular-nums ${mutedText}`}>
+                            {financialIntelligence.monthlyHouseholdRemaining === 0
+                              ? '100% quitadas no mês'
+                              : `${financialIntelligence.remainingDaysInMonth}d · ${fmtMoney(financialIntelligence.weeklyHouseholdReserve)}/sem`}
+                          </div>
+                        </div>
+
+                        {/* 3. Impacto no Ganho */}
+                        <div className={`rounded-xl border p-2.5 sm:p-3 min-w-0 ${subtleBorder} ${tileBg}`}>
+                          <div className={`text-[11px] font-medium truncate ${mutedText}`}>
+                            Impacto no ganho
+                          </div>
+                          <div className="mt-1 text-base sm:text-lg font-semibold text-violet-600 dark:text-violet-400 tracking-tight tabular-nums truncate">
+                            {financialIntelligence.housePctOfGross}%
+                          </div>
+                          <div className={`mt-0.5 text-[10px] sm:text-[11px] truncate tabular-nums ${mutedText}`}>
+                            Base {fmtCurrencyExact(financialIntelligence.dailyGross)}/dia
+                          </div>
+                        </div>
+
+                        {/* 4. Ponto de Sobrevivência */}
+                        <div
+                          className={`rounded-xl border p-2.5 sm:p-3 min-w-0 ${
+                            isDark
+                              ? 'bg-amber-500/[0.06] border-amber-500/20'
+                              : 'bg-amber-50/70 border-amber-200/80'
+                          }`}
+                        >
+                          <div className={`text-[11px] font-medium truncate ${mutedText}`}>
+                            Sobrevivência / dia
+                          </div>
+                          <div className="mt-1 text-base sm:text-lg font-semibold text-amber-600 dark:text-amber-400 tracking-tight tabular-nums truncate">
+                            {fmtCurrencyExact(financialIntelligence.breakEvenDaily)}
+                          </div>
+                          <div className={`mt-0.5 text-[10px] sm:text-[11px] truncate tabular-nums ${mutedText}`}>
+                            Moto {fmtMoney(financialIntelligence.dailyBikeCostsTotal)} + Casa {fmtMoney(financialIntelligence.dailyHouseholdReserve)}
+                          </div>
+                        </div>
+                      </div>
+
+                      <p className={`text-[11px] leading-relaxed ${mutedText}`}>
+                        Separando{' '}
+                        <strong className={`font-semibold tabular-nums ${primaryText}`}>
+                          {fmtCurrencyExact(financialIntelligence.dailyHouseholdReserve)}/dia
+                        </strong>{' '}
+                        para a casa você protege as contas da família sem misturar com o caixa da moto.
                       </p>
-                    </div>
-
-                    <div className="flex items-center gap-2 flex-wrap self-start sm:self-auto">
-                      <button
-                        type="button"
-                        onClick={() => openNewHouseholdExpenseModal('mensal')}
-                        className="px-3.5 py-2 rounded-xl text-xs font-black bg-blue-600 hover:bg-blue-500 text-white transition-colors cursor-pointer flex items-center gap-1.5 shadow-md shadow-blue-600/25"
-                      >
-                        <Plus className="w-4 h-4" />
-                        <span>Nova Despesa da Casa</span>
-                      </button>
-                    </div>
-                  </div>
-
-                  {/* 4 Cards de Métricas do Custo de Vida */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mt-4">
-                    {/* 1. Total Mensal das Contas */}
-                    <div className={`rounded-2xl p-3.5 sm:p-4 border-l-4 border-l-blue-500 ${surfaceSubtle}`}>
-                      <div className="flex items-center justify-between text-xs font-bold mb-1">
-                        <span className="text-blue-400 flex items-center gap-1.5 font-black">
-                          <span>🏠</span>
-                          <span>Total Contas a Pagar / Mês</span>
-                        </span>
-                        <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-blue-500/15 text-blue-400">
-                          {financialIntelligence.householdPaidCount}/{financialIntelligence.activeHouseholdExpenses.length} quitadas
-                        </span>
-                      </div>
-                      <div className="text-xl sm:text-2xl font-black text-blue-400 tabular-nums">
-                        {fmtCurrencyExact(financialIntelligence.monthlyHouseholdRemaining)}
-                      </div>
-                      <div className={`text-xs mt-1 font-semibold ${mutedText}`}>
-                        {financialIntelligence.monthlyHouseholdPaid > 0
-                          ? `${fmtMoney(financialIntelligence.monthlyHouseholdPaid)} já quitado · Orçamento: ${fmtMoney(financialIntelligence.monthlyHouseholdCost)}`
-                          : `Orçamento total definido: ${fmtMoney(financialIntelligence.monthlyHouseholdCost)}`}
-                      </div>
-                    </div>
-
-                    {/* 2. Rateio Diário Obrigatório */}
-                    <div className={`rounded-2xl p-3.5 sm:p-4 border-l-4 border-l-sky-500 ${surfaceSubtle}`}>
-                      <div className="flex items-center justify-between text-xs font-bold mb-1">
-                        <span className="text-sky-400 flex items-center gap-1.5 font-black">
-                          <span>📅</span>
-                          <span>Separar por Dia (Restante)</span>
-                        </span>
-                        <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-400">
-                          {financialIntelligence.remainingDaysInMonth}{' '}
-                          {financialIntelligence.remainingDaysInMonth === 1 ? 'dia restante' : 'dias restantes'}
-                        </span>
-                      </div>
-                      <div className="text-xl sm:text-2xl font-black text-sky-400 tabular-nums">
-                        {fmtCurrencyExact(financialIntelligence.dailyHouseholdReserve)}
-                        <span className="text-xs font-semibold ml-1 text-slate-400">/dia</span>
-                      </div>
-                      <div className={`text-xs mt-1 font-semibold ${mutedText}`}>
-                        {financialIntelligence.monthlyHouseholdRemaining === 0
-                          ? '🎉 100% das contas quitadas neste mês!'
-                          : `${fmtCurrencyExact(financialIntelligence.weeklyHouseholdReserve)}/semana restante`}
-                      </div>
-                    </div>
-
-                    {/* 3. % do Faturamento Comprometido */}
-                    <div className={`rounded-2xl p-3.5 sm:p-4 border-l-4 border-l-purple-500 ${surfaceSubtle}`}>
-                      <div className="flex items-center justify-between text-xs font-bold mb-1">
-                        <span className="text-purple-400 flex items-center gap-1.5 font-black">
-                          <span>📊</span>
-                          <span>Impacto no Ganho</span>
-                        </span>
-                        <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-purple-500/15 text-purple-400">
-                          Custo de Vida
-                        </span>
-                      </div>
-                      <div className="text-xl sm:text-2xl font-black text-purple-400 tabular-nums">
-                        {financialIntelligence.housePctOfGross}%
-                        <span className="text-xs font-semibold ml-1 text-slate-400">do bruto</span>
-                      </div>
-                      <div className={`text-xs mt-1 font-semibold ${mutedText}`}>
-                        Base de {fmtCurrencyExact(financialIntelligence.dailyGross)}/dia
-                      </div>
-                    </div>
-
-                    {/* 4. Meta de Sobrevivência (Break-Even Moto + Casa) */}
-                    <div className="rounded-2xl p-3.5 sm:p-4 border-2 border-amber-500/40 bg-amber-500/10">
-                      <div className="flex items-center justify-between text-xs font-bold mb-1">
-                        <span className="text-amber-400 flex items-center gap-1.5 font-black">
-                          <span>⚖️</span>
-                          <span>Ponto de Sobrevivência</span>
-                        </span>
-                        <span className="text-[10px] font-black px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300">
-                          Mínimo
-                        </span>
-                      </div>
-                      <div className="text-xl sm:text-2xl font-black text-amber-400 tabular-nums">
-                        {fmtCurrencyExact(financialIntelligence.breakEvenDaily)}
-                        <span className="text-xs font-semibold ml-1 text-amber-300">/dia</span>
-                      </div>
-                      <div className="text-xs mt-1 font-semibold text-amber-300/90 truncate">
-                        Moto ({fmtCurrencyExact(financialIntelligence.dailyBikeCostsTotal)}) + Casa ({fmtCurrencyExact(financialIntelligence.dailyHouseholdReserve)})
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Banner Explicativo da Metodologia dos 3 Pilares */}
-                  <div className={`mt-4 p-3.5 sm:p-4 rounded-2xl border text-xs leading-relaxed flex flex-col md:flex-row items-start md:items-center justify-between gap-3 bg-transparent ${dividerBorder}`}>
-                    <div className="flex items-start gap-2.5">
-                      <span className="text-xl shrink-0 mt-0.5">💡</span>
-                      <div>
-                        <strong className="text-[#FF6A1A] block font-black mb-0.5">
-                          O Segredo do Motoboy Próspero: Separar o Dinheiro em 3 Caixinhas
-                        </strong>
-                        <p className={mutedText}>
-                          1. <strong>Caixa da Moto</strong> (Gasolina, peças, documentos, almoço) · 2. <strong>Caixa da Casa</strong> (Aluguel, luz, água, mercado) · 3. <strong>Seu Lucro 100% Livre</strong>. Separando os <strong>{fmtCurrencyExact(financialIntelligence.dailyHouseholdReserve)}/dia</strong> da casa, você nunca mais terá que escolher entre pagar o aluguel ou consertar a moto!
-                        </p>
-                      </div>
-                    </div>
-                  </div>
-                </div>
+                    </section>
+                  );
+                })()}
 
                 {/* FILTRO POR CATEGORIA, MÊS, STATUS E LISTAGEM DAS CONTAS DA CASA */}
                 <div className={`rounded-2xl sm:rounded-3xl p-4 sm:p-6 ${surfaceCard}`}>
@@ -14865,158 +14426,219 @@ export default function App() {
 
             {billingSubTab === 'planejamento' && (
               <>
-                {/* BASE DO CÁLCULO FINANCEIRO OPERACIONAL (COMPLETO, TRANSPARENTE E SEM ABA DE SIMULAÇÃO) */}
-                <div className={`rounded-2xl sm:rounded-3xl p-4 sm:p-6 ${surfaceCard}`}>
-                  <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 pb-4 border-b border-slate-800/50">
-                    <div>
-                      <h2 className="text-sm sm:text-base font-black flex items-center gap-2">
-                        <span>Base do Cálculo Financeiro Diário</span>
-                        <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-md bg-[#FF6A1A]/15 text-[#FF6A1A] border border-[#FF6A1A]/30">
-                          {financialIntelligence.baseLabel}
-                        </span>
-                      </h2>
-                      <p className={`text-xs mt-0.5 ${mutedText}`}>
-                        Parâmetros reais do seu trabalho para calcular custos de rodagem, reservas obrigatórias e seu lucro limpo
-                      </p>
-                    </div>
+                {/* BASE DO CÁLCULO FINANCEIRO OPERACIONAL (COMPACTO & PREMIUM) */}
+                {(() => {
+                  const subtleBorder = isDark ? 'border-white/[0.08]' : 'border-slate-200/80';
+                  const tileBg = isDark ? 'bg-white/[0.025]' : 'bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]';
+                  const isRealDefault =
+                    finPlan.revenueBaseMode === 'actual_or_goal' ||
+                    finPlan.revenueBaseMode === 'custom_daily' ||
+                    !finPlan.revenueBaseMode;
 
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {[
-                        { id: 'actual_or_goal', label: 'Média Real / Automático' },
-                        { id: 'daily_goal', label: `Meta Diária (${fmtMoney(dbState.dailyGoal)})` },
-                      ].map(mode => (
+                  return (
+                    <section className={`pb-4 border-b ${dividerBorder} space-y-3`}>
+                      {/* Cabeçalho enxuto + label sem borda/fundo + toggle discreto dos botões de base */}
+                      <div className="flex items-start justify-between gap-2.5">
+                        <div className="min-w-0">
+                          <h2 className={`text-[15px] font-semibold tracking-tight leading-snug ${primaryText}`}>
+                            Base do Cálculo Financeiro Diário
+                          </h2>
+                          <div className="mt-0.5 text-xs font-medium text-[#FF6A1A] leading-snug">
+                            {financialIntelligence.baseLabel}
+                          </div>
+                          <p className={`text-[11px] mt-0.5 leading-snug ${mutedText}`}>
+                            Parâmetros do seu trabalho para custos, reservas e lucro limpo
+                          </p>
+                        </div>
+
                         <button
-                          key={mode.id}
                           type="button"
-                          onClick={() => updateFinancialPlan({ revenueBaseMode: mode.id as any })}
-                          className={`px-3 py-2 rounded-xl text-xs font-bold cursor-pointer transition-colors ${
-                            finPlan.revenueBaseMode === mode.id || (finPlan.revenueBaseMode === 'custom_daily' && mode.id === 'actual_or_goal')
-                              ? 'bg-[#FF6A1A] text-black font-black'
-                              : `${surfaceSubtle} hover:border-[#FF6A1A]`
+                          onClick={() => setShowRevenueBaseControls(prev => !prev)}
+                          aria-expanded={showRevenueBaseControls}
+                          className={`h-8 px-2.5 rounded-lg border text-[11px] font-medium flex items-center gap-1.5 shrink-0 cursor-pointer transition-colors ${
+                            showRevenueBaseControls
+                              ? isDark
+                                ? 'bg-[#FF6A1A]/12 border-[#FF6A1A]/35 text-[#FF8A4C]'
+                                : 'bg-[#FF6A1A]/10 border-[#FF6A1A]/25 text-[#E05308]'
+                              : `${subtleBorder} ${tileBg} ${mutedText} hover:text-[#FF6A1A]`
+                          }`}
+                          title="Mostrar ou ocultar opções da base de cálculo"
+                        >
+                          <SlidersHorizontal className="w-3.5 h-3.5 shrink-0" />
+                          <span>{showRevenueBaseControls ? 'Ocultar base' : 'Base'}</span>
+                        </button>
+                      </div>
+
+                      {/* Botões de modo de base de cálculo (ocultos por padrão, Média real é o padrão) */}
+                      {showRevenueBaseControls && (
+                        <div
+                          className={`inline-flex flex-wrap items-center gap-1 p-1 rounded-xl border ${subtleBorder} ${
+                            isDark ? 'bg-white/[0.02]' : 'bg-slate-50/90'
                           }`}
                         >
-                          {mode.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
+                          {[
+                            { id: 'actual_or_goal', label: 'Média real' },
+                            { id: 'daily_goal', label: `Meta diária (${fmtMoney(dbState.dailyGoal)})` },
+                          ].map(mode => {
+                            const isActive =
+                              mode.id === 'actual_or_goal'
+                                ? isRealDefault
+                                : finPlan.revenueBaseMode === mode.id;
+                            return (
+                              <button
+                                key={mode.id}
+                                type="button"
+                                onClick={() => updateFinancialPlan({ revenueBaseMode: mode.id as any })}
+                                className={`h-8 px-3 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                                  isActive
+                                    ? 'bg-[#FF6A1A] text-white font-semibold shadow-sm'
+                                    : `${mutedText} hover:text-[#FF6A1A]`
+                                }`}
+                              >
+                                {mode.label}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
 
-                  {/* Grid Completo de Métricas Operacionais */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mt-4">
-                    {/* 1. Faturamento Bruto Base */}
-                    <div className={`rounded-2xl p-3.5 ${surfaceSubtle}`}>
-                      <label className={`block text-[11px] font-bold mb-1 ${mutedText}`}>
-                        Faturamento Bruto Base / Dia
-                      </label>
-                      <div className="text-lg sm:text-xl font-black text-[#FF6A1A] tabular-nums">
-                        {fmtCurrencyExact(financialIntelligence.dailyGross)}
-                      </div>
-                      <div className={`text-[10px] mt-1 ${mutedText}`}>
-                        Projeção mensal: {fmtMoney(financialIntelligence.monthlyGross)} ({finPlan.workDaysPerMonth} dias)
-                      </div>
-                    </div>
+                      {/* Grid compacto de 8 indicadores (2 por linha no celular, 4 no desktop) */}
+                      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-2.5">
+                        {/* 1. Faturamento Bruto Base */}
+                        <div className={`rounded-xl border p-2.5 sm:p-3 min-w-0 ${subtleBorder} ${tileBg}`}>
+                          <div className={`text-[11px] font-medium truncate ${mutedText}`}>
+                            Faturamento / dia
+                          </div>
+                          <div className="mt-1 text-base sm:text-lg font-semibold text-[#FF6A1A] tracking-tight tabular-nums truncate">
+                            {fmtCurrencyExact(financialIntelligence.dailyGross)}
+                          </div>
+                          <div className={`mt-0.5 text-[10px] sm:text-[11px] truncate tabular-nums ${mutedText}`}>
+                            {fmtMoney(financialIntelligence.monthlyGross)}/mês · {finPlan.workDaysPerMonth}d
+                          </div>
+                        </div>
 
-                    {/* 2. Rodagem Média Diária */}
-                    <div className={`rounded-2xl p-3.5 ${surfaceSubtle}`}>
-                      <label className={`block text-[11px] font-bold mb-1 ${mutedText}`}>
-                        Rodagem Média / Dia (KM)
-                      </label>
-                      <div className="text-lg sm:text-xl font-black tabular-nums">
-                        {Math.round(financialIntelligence.dailyKm).toLocaleString('pt-BR')} km/dia
-                      </div>
-                      <div className={`text-[10px] mt-1 ${mutedText}`}>
-                        ~{Math.round(financialIntelligence.dailyKm * financialIntelligence.workDaysPerMonth).toLocaleString('pt-BR')} km/mês rodados
-                      </div>
-                    </div>
+                        {/* 2. Rodagem Média Diária */}
+                        <div className={`rounded-xl border p-2.5 sm:p-3 min-w-0 ${subtleBorder} ${tileBg}`}>
+                          <div className={`text-[11px] font-medium truncate ${mutedText}`}>
+                            Rodagem média / dia
+                          </div>
+                          <div className={`mt-1 text-base sm:text-lg font-semibold tracking-tight tabular-nums truncate ${primaryText}`}>
+                            {Math.round(financialIntelligence.dailyKm).toLocaleString('pt-BR')} km
+                          </div>
+                          <div className={`mt-0.5 text-[10px] sm:text-[11px] truncate tabular-nums ${mutedText}`}>
+                            ~{Math.round(financialIntelligence.dailyKm * financialIntelligence.workDaysPerMonth).toLocaleString('pt-BR')} km/mês
+                          </div>
+                        </div>
 
-                    {/* 3. Dias Trabalhados no Mês */}
-                    <div className={`rounded-2xl p-3.5 ${surfaceSubtle}`}>
-                      <label className={`block text-[11px] font-bold mb-1 ${mutedText}`}>
-                        Dias Trabalhados por Mês
-                      </label>
-                      <div className="flex items-center gap-2">
-                        <FreeNumberInput
-                          value={finPlan.workDaysPerMonth}
-                          onValueChange={val =>
-                            updateFinancialPlan({
-                              workDaysPerMonth: Math.max(1, Math.min(31, val)),
-                            })
-                          }
-                          className={`w-20 px-3 py-1.5 rounded-xl text-sm font-black tabular-nums text-center outline-none ${inputSurface}`}
-                        />
-                        <span className="text-xs font-bold">dias/mês</span>
-                      </div>
-                      <div className={`text-[10px] mt-1 ${mutedText}`}>
-                        {finPlan.workDaysPerMonth >= 26 ? 'Escala intensa (6x1)' : `${finPlan.workDaysPerMonth} dias úteis no asfalto`}
-                      </div>
-                    </div>
+                        {/* 3. Dias Trabalhados no Mês */}
+                        <div className={`rounded-xl border p-2.5 sm:p-3 min-w-0 ${subtleBorder} ${tileBg}`}>
+                          <label className={`block text-[11px] font-medium truncate ${mutedText}`}>
+                            Dias no mês
+                          </label>
+                          <div className="mt-1 flex items-center gap-1.5 min-w-0">
+                            <FreeNumberInput
+                              value={finPlan.workDaysPerMonth}
+                              onValueChange={val =>
+                                updateFinancialPlan({
+                                  workDaysPerMonth: Math.max(1, Math.min(31, val)),
+                                })
+                              }
+                              className={`w-14 h-7 px-2 rounded-lg text-sm font-semibold tabular-nums text-center outline-none border focus:border-[#FF6A1A] ${inputSurface}`}
+                            />
+                            <span className={`text-xs font-medium ${secondaryText}`}>dias</span>
+                          </div>
+                          <div className={`mt-0.5 text-[10px] sm:text-[11px] truncate ${mutedText}`}>
+                            {finPlan.workDaysPerMonth >= 26 ? 'Escala intensa (6x1)' : `${finPlan.workDaysPerMonth} dias úteis`}
+                          </div>
+                        </div>
 
-                    {/* 4. Sobra Limpa no Bolso (Líquido Real) */}
-                    <div className={`rounded-2xl p-3.5 border ${
-                      financialIntelligence.dailyNetProfit >= 0
-                        ? 'bg-emerald-500/10 border-emerald-500/30'
-                        : 'bg-rose-500/10 border-rose-500/30'
-                    }`}>
-                      <div className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-400">
-                        Sobra Limpa (Líquido Real)
-                      </div>
-                      <div className={`text-lg sm:text-xl font-black tabular-nums mt-0.5 ${
-                        financialIntelligence.dailyNetProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                      }`}>
-                        {fmtCurrencyExact(financialIntelligence.dailyNetProfit)} / dia
-                      </div>
-                      <div className={`text-[11px] font-bold mt-1 ${mutedText}`}>
-                        {fmtCurrencyExact(financialIntelligence.monthlyNetProfit)}/mês livre ({financialIntelligence.netMarginPct}%)
-                      </div>
-                    </div>
-                  </div>
+                        {/* 4. Sobra Limpa no Bolso */}
+                        <div
+                          className={`rounded-xl border p-2.5 sm:p-3 min-w-0 ${
+                            financialIntelligence.dailyNetProfit >= 0
+                              ? isDark
+                                ? 'bg-emerald-500/[0.06] border-emerald-500/20'
+                                : 'bg-emerald-50/70 border-emerald-200/70'
+                              : isDark
+                              ? 'bg-rose-500/[0.06] border-rose-500/20'
+                              : 'bg-rose-50/70 border-rose-200/70'
+                          }`}
+                        >
+                          <div className={`text-[11px] font-medium truncate ${mutedText}`}>
+                            Sobra limpa / dia
+                          </div>
+                          <div
+                            className={`mt-1 text-base sm:text-lg font-semibold tracking-tight tabular-nums truncate ${
+                              financialIntelligence.dailyNetProfit >= 0
+                                ? 'text-emerald-600 dark:text-emerald-400'
+                                : 'text-rose-600 dark:text-rose-400'
+                            }`}
+                          >
+                            {fmtCurrencyExact(financialIntelligence.dailyNetProfit)}
+                          </div>
+                          <div className={`mt-0.5 text-[10px] sm:text-[11px] truncate tabular-nums ${mutedText}`}>
+                            {fmtCurrencyExact(financialIntelligence.monthlyNetProfit)}/mês ({financialIntelligence.netMarginPct}%)
+                          </div>
+                        </div>
 
-                  {/* Segunda Linha de Indicadores Operacionais Completos */}
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4 mt-3 pt-3 border-t border-slate-800/40">
-                    <div className={`rounded-xl p-3 border bg-transparent ${dividerBorder}`}>
-                      <div className={`text-[10px] font-bold ${mutedText}`}>⛽ Custo Combustível/KM</div>
-                      <div className="text-sm sm:text-base font-black text-rose-400 tabular-nums dashboard-number-anim mt-0.5">
-                        R$ {financialIntelligence.fuelCostPerKm.toFixed(2)}/km
-                      </div>
-                      <div className={`text-[10px] mt-0.5 ${mutedText}`}>
-                        {financialIntelligence.kmPerLiter} km/L · Gasolina R$ {financialIntelligence.fuelPrice.toFixed(2)}
-                      </div>
-                    </div>
+                        {/* 5. Custo Combustível/KM */}
+                        <div className={`rounded-xl border p-2.5 sm:p-3 min-w-0 ${subtleBorder} ${tileBg}`}>
+                          <div className={`text-[11px] font-medium truncate ${mutedText}`}>
+                            Combustível / km
+                          </div>
+                          <div className="mt-1 text-sm sm:text-base font-semibold text-rose-600 dark:text-rose-400 tabular-nums truncate">
+                            R$ {financialIntelligence.fuelCostPerKm.toFixed(2)}/km
+                          </div>
+                          <div className={`mt-0.5 text-[10px] sm:text-[11px] truncate tabular-nums ${mutedText}`}>
+                            {financialIntelligence.kmPerLiter} km/L · R$ {financialIntelligence.fuelPrice.toFixed(2)}
+                          </div>
+                        </div>
 
-                    <div className={`rounded-xl p-3 border bg-transparent ${dividerBorder}`}>
-                      <div className={`text-[10px] font-bold ${mutedText}`}>🛠️ Desgaste Mecânico/KM</div>
-                      <div className="text-sm sm:text-base font-black text-amber-400 tabular-nums dashboard-number-anim mt-0.5">
-                        R$ {financialIntelligence.baseMaintCostPerKm.toFixed(2)}/km
-                      </div>
-                      <div className={`text-[10px] mt-0.5 ${mutedText}`}>
-                        Óleo, pneus, relação e pastilhas
-                      </div>
-                    </div>
+                        {/* 6. Desgaste Mecânico/KM */}
+                        <div className={`rounded-xl border p-2.5 sm:p-3 min-w-0 ${subtleBorder} ${tileBg}`}>
+                          <div className={`text-[11px] font-medium truncate ${mutedText}`}>
+                            Desgaste / km
+                          </div>
+                          <div className="mt-1 text-sm sm:text-base font-semibold text-amber-600 dark:text-amber-400 tabular-nums truncate">
+                            R$ {financialIntelligence.baseMaintCostPerKm.toFixed(2)}/km
+                          </div>
+                          <div className={`mt-0.5 text-[10px] sm:text-[11px] truncate ${mutedText}`}>
+                            Óleo, pneus e revisão
+                          </div>
+                        </div>
 
-                    <div className={`rounded-xl p-3 border bg-transparent ${dividerBorder}`}>
-                      <div className={`text-[10px] font-bold ${mutedText}`}>🏠 Despesas da Casa / Dia</div>
-                      <div className="text-sm sm:text-base font-black text-blue-400 tabular-nums dashboard-number-anim mt-0.5">
-                        {fmtCurrencyExact(financialIntelligence.dailyHouseholdReserve)}/dia
-                      </div>
-                      <div className={`text-[10px] mt-0.5 ${mutedText}`}>
-                        {financialIntelligence.housePctOfGross}% do faturamento · {fmtCurrencyExact(financialIntelligence.monthlyHouseholdRemaining)}/mês
-                      </div>
-                    </div>
+                        {/* 7. Despesas da Casa / Dia */}
+                        <div className={`rounded-xl border p-2.5 sm:p-3 min-w-0 ${subtleBorder} ${tileBg}`}>
+                          <div className={`text-[11px] font-medium truncate ${mutedText}`}>
+                            Casa / dia
+                          </div>
+                          <div className="mt-1 text-sm sm:text-base font-semibold text-sky-600 dark:text-sky-400 tabular-nums truncate">
+                            {fmtCurrencyExact(financialIntelligence.dailyHouseholdReserve)}
+                          </div>
+                          <div className={`mt-0.5 text-[10px] sm:text-[11px] truncate tabular-nums ${mutedText}`}>
+                            {financialIntelligence.housePctOfGross}% · {fmtMoney(financialIntelligence.monthlyHouseholdRemaining)}/mês
+                          </div>
+                        </div>
 
-                    <div className={`rounded-xl p-3 border bg-transparent ${
-                      isDark ? 'border-amber-500/40 text-amber-400' : 'bg-amber-50 border-amber-200'
-                    }`}>
-                      <div className={`text-[10px] font-black text-amber-400 uppercase tracking-wider`}>
-                        ⚖️ Ponto de Sobrevivência
+                        {/* 8. Ponto de Sobrevivência */}
+                        <div
+                          className={`rounded-xl border p-2.5 sm:p-3 min-w-0 ${
+                            isDark
+                              ? 'bg-amber-500/[0.06] border-amber-500/20'
+                              : 'bg-amber-50/70 border-amber-200/80'
+                          }`}
+                        >
+                          <div className={`text-[11px] font-medium truncate ${mutedText}`}>
+                            Sobrevivência / dia
+                          </div>
+                          <div className="mt-1 text-sm sm:text-base font-semibold text-amber-600 dark:text-amber-400 tabular-nums truncate">
+                            {fmtCurrencyExact(financialIntelligence.breakEvenDaily)}
+                          </div>
+                          <div className={`mt-0.5 text-[10px] sm:text-[11px] truncate tabular-nums ${mutedText}`}>
+                            Moto + Casa (mínimo)
+                          </div>
+                        </div>
                       </div>
-                      <div className="text-sm sm:text-base font-black text-amber-400 tabular-nums dashboard-number-anim mt-0.5">
-                        {fmtCurrencyExact(financialIntelligence.breakEvenDaily)}/dia
-                      </div>
-                      <div className={`text-[10px] mt-0.5 ${mutedText}`}>
-                        Mínimo p/ Moto ({fmtCurrencyExact(financialIntelligence.dailyBikeCostsTotal)}) + Casa ({fmtCurrencyExact(financialIntelligence.dailyHouseholdReserve)})
-                      </div>
-                    </div>
-                  </div>
 
                   {/* Toggle para Explicação Transparente da Fórmula */}
                   <div className="mt-3 pt-2">
@@ -15068,7 +14690,9 @@ export default function App() {
                       </div>
                     )}
                   </div>
-                </div>
+                    </section>
+                  );
+                })()}
 
                 {/* RAIO-X INTERATIVO DO FATURAMENTO DIÁRIO: GRÁFICO DINÂMICO, ANIMADO COM DESTAQUE E DETALHES */}
                 {(() => {
@@ -15239,19 +14863,18 @@ export default function App() {
                   ];
 
                   const activeItem = raioXItems.find(i => i.id === selectedRaioXCategory) || raioXItems[0];
+                  const hoveredItem = hoveredRaioXCategory
+                    ? raioXItems.find(i => i.id === hoveredRaioXCategory) || null
+                    : null;
+                  const donutCenterItem = hoveredItem || activeItem;
 
                   return (
                     <div className={`rounded-2xl sm:rounded-3xl p-4 sm:p-6 ${surfaceCard}`}>
                       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-4 pb-3 border-b border-slate-800/50">
                         <div>
-                          <div className="flex items-center gap-2 flex-wrap">
-                            <h2 className="text-base sm:text-lg font-black">
-                              Raio-X do Faturamento Diário: Para Onde Vai Seu Dinheiro?
-                            </h2>
-                            <span className="text-[10px] font-black uppercase px-2 py-0.5 rounded-md bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
-                              Interativo · Clique para Explorar
-                            </span>
-                          </div>
+                          <h2 className="text-base sm:text-lg font-black">
+                            Raio-X do Faturamento Diário: Para Onde Vai Seu Dinheiro?
+                          </h2>
                           <p className={`text-xs mt-0.5 ${mutedText}`}>
                             Divisão inteligente de cada dia rodado. Clique nas fatias do gráfico ou nas categorias para ver os detalhes
                           </p>
@@ -15307,60 +14930,69 @@ export default function App() {
                                       setSelectedRaioXCategory(entry.id);
                                     }
                                   }}
+                                  onMouseEnter={(entry: any) => {
+                                    if (entry && entry.id) {
+                                      setHoveredRaioXCategory(entry.id);
+                                    }
+                                  }}
+                                  onMouseLeave={() => setHoveredRaioXCategory(null)}
                                   cursor="pointer"
                                   animationDuration={700}
                                   animationEasing="ease-out"
                                 >
                                   {raioXItems.map(entry => {
-                                    const isSelected = entry.id === selectedRaioXCategory;
+                                    const isHighlighted = entry.id === donutCenterItem.id;
                                     return (
                                       <Cell
                                         key={entry.id}
                                         fill={entry.color}
-                                        opacity={isSelected ? 1 : 0.65}
+                                        opacity={isHighlighted ? 1 : 0.6}
                                         style={{
-                                          filter: isSelected ? `drop-shadow(0px 0px 8px ${entry.color}90)` : 'none',
-                                          transition: 'all 0.3s ease',
+                                          filter: isHighlighted ? `drop-shadow(0px 0px 8px ${entry.color}90)` : 'none',
+                                          transition: 'all 0.25s ease',
                                         }}
                                       />
                                     );
                                   })}
                                 </Pie>
-                                <Tooltip
-                                  content={({ active, payload }) => {
-                                    if (!active || !payload || !payload.length) return null;
-                                    const data = payload[0].payload;
-                                    return (
-                                      <div className={`p-2.5 rounded-xl text-xs font-bold shadow-lg border ${
-                                        isDark ? 'bg-black border-neutral-800 text-white' : 'bg-white border-slate-200 text-slate-900'
-                                      }`}>
-                                        <div className="flex items-center gap-1.5 mb-1">
-                                          <span>{data.icon}</span>
-                                          <span>{data.name}</span>
-                                        </div>
-                                        <div className="text-[#FF6A1A] font-black">{fmtCurrencyExact(data.amount)} / dia</div>
-                                        <div className={`text-[10px] ${mutedText}`}>{data.pct}% do faturamento diário</div>
-                                      </div>
-                                    );
-                                  }}
-                                />
                               </PieChart>
                             </ResponsiveContainer>
 
-                            {/* Conteúdo Central do Donut com a Categoria Selecionada */}
+                            {/* Conteúdo Central do Donut (atualiza sem popup sobreposto) */}
                             <div className="absolute inset-0 flex flex-col items-center justify-center pointer-events-none select-none text-center px-4">
-                              <span className="text-2xl animate-bounce-short">{activeItem.icon}</span>
-                              <span className={`text-base sm:text-lg font-black tabular-nums dashboard-number-anim mt-0.5 ${activeItem.colorClass}`}>
-                                {fmtCurrencyExact(activeItem.amount)}
+                              <span className="text-2xl">{donutCenterItem.icon}</span>
+                              <span className={`text-base sm:text-lg font-black tabular-nums mt-0.5 ${donutCenterItem.colorClass}`}>
+                                {fmtCurrencyExact(donutCenterItem.amount)}
                               </span>
-                              <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
-                                {activeItem.pct}% do dia
+                              <span className={`text-[10px] font-bold uppercase tracking-wider ${mutedText}`}>
+                                {donutCenterItem.pct}% do dia
                               </span>
                             </div>
                           </div>
-                          <span className={`text-[11px] font-semibold mt-1 ${mutedText}`}>
-                            Toque em qualquer fatia para inspecionar
-                          </span>
+
+                          {/* Leitura limpa fora do gráfico (nunca cobre o centro ao passar o mouse) */}
+                          <div className="min-h-[32px] mt-1.5 flex items-center justify-center text-center px-2">
+                            {hoveredItem ? (
+                              <div
+                                className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-medium transition-colors ${
+                                  isDark
+                                    ? 'bg-neutral-950/90 border-white/[0.1] text-slate-100'
+                                    : 'bg-white border-slate-200 text-slate-900 shadow-sm'
+                                }`}
+                              >
+                                <span>{hoveredItem.icon}</span>
+                                <span className="font-semibold truncate max-w-[150px]">{hoveredItem.shortName}</span>
+                                <span className={`font-bold tabular-nums ${hoveredItem.colorClass}`}>
+                                  {fmtCurrencyExact(hoveredItem.amount)}/dia
+                                </span>
+                                <span className={`tabular-nums ${mutedText}`}>({hoveredItem.pct}%)</span>
+                              </div>
+                            ) : (
+                              <span className={`text-[11px] font-medium ${mutedText}`}>
+                                Passe o mouse ou toque em uma fatia para ver os detalhes
+                              </span>
+                            )}
+                          </div>
                         </div>
 
                         {/* PAINEL INSPETOR DETALHADO DO ITEM SELECIONADO */}
@@ -16157,371 +15789,708 @@ export default function App() {
         )}
 
         {/* ================= ABA 4: HISTÓRICO ================= */}
-        {activeTab === 'history' && (
-          <div className="flex flex-col gap-4 sm:gap-6">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-              <h1 className="text-xl sm:text-2xl font-black">Histórico Flex & Despesas</h1>
-              <div className="flex items-center gap-2 flex-wrap">
-                {/* Filtro por Tipo */}
-                <div className={`flex items-center gap-1 p-1 rounded-xl sm:rounded-2xl overflow-x-auto max-w-full no-scrollbar ${surfaceSubtle}`}>
-                  {[
-                    { id: 'all', label: 'Todos' },
-                    { id: 'ganho', label: 'Ganhos' },
-                    { id: 'gasto', label: 'Gastos' },
-                  ].map(t => (
-                    <button
-                      key={t.id}
-                      onClick={() => {
-                        setHistoryTypeFilter(t.id as any);
-                        setHistorySubFilter('all');
-                      }}
-                      className={`px-3.5 py-1.5 sm:px-4 sm:py-2 rounded-xl text-xs font-bold cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
-                        historyTypeFilter === t.id ? 'bg-[#FF6A1A] text-black font-black' : mutedText
-                      }`}
-                    >
-                      {t.label}
-                    </button>
-                  ))}
+        {activeTab === 'history' && (() => {
+          const subtleBorder = isDark ? 'border-white/[0.08]' : 'border-slate-200/80';
+          const tileBg = isDark ? 'bg-white/[0.025]' : 'bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]';
+          const rowDivider = isDark ? 'divide-white/[0.06]' : 'divide-slate-200/70';
+
+          const todayIso = todayStr();
+          const yesterdayDate = new Date();
+          yesterdayDate.setDate(yesterdayDate.getDate() - 1);
+          const yesterdayIso = `${yesterdayDate.getFullYear()}-${String(yesterdayDate.getMonth() + 1).padStart(2, '0')}-${String(yesterdayDate.getDate()).padStart(2, '0')}`;
+          const shortMonthNames = ['jan', 'fev', 'mar', 'abr', 'mai', 'jun', 'jul', 'ago', 'set', 'out', 'nov', 'dez'];
+
+          const formatGroupDate = (iso: string) => {
+            const [y, m, d] = (iso || todayIso).split('-');
+            const mIdx = Math.max(0, Math.min(11, Number(m || 1) - 1));
+            if (iso === todayIso) return `Hoje · ${d} ${shortMonthNames[mIdx]}`;
+            if (iso === yesterdayIso) return `Ontem · ${d} ${shortMonthNames[mIdx]}`;
+            return `${d} ${shortMonthNames[mIdx]} ${y}`;
+          };
+
+          const allCombined = [
+            ...dbState.entries.map(e => ({ ...e, itemType: 'ganho' as const })),
+            ...dbState.expenses.map(e => ({ ...e, itemType: 'gasto' as const })),
+          ].sort((a, b) => (b.date || '').localeCompare(a.date || '') || b.id - a.id);
+
+          let activeGainsTotal = 0;
+          let activeGainsCount = 0;
+          let activeExpensesTotal = 0;
+          let activeExpensesCount = 0;
+          let cancelledCount = 0;
+          let cancelledTotal = 0;
+
+          allCombined.forEach(item => {
+            const amount = item.itemType === 'ganho' ? Number(item.revenue || 0) : Number(item.amount || 0);
+            if (item.isCancelled) {
+              cancelledCount += 1;
+              cancelledTotal += amount;
+            } else if (item.itemType === 'ganho') {
+              activeGainsTotal += amount;
+              activeGainsCount += 1;
+            } else {
+              activeExpensesTotal += amount;
+              activeExpensesCount += 1;
+            }
+          });
+
+          const netBalance = activeGainsTotal - activeExpensesTotal;
+
+          const resolveExpenseMeta = (item: any) => {
+            const isHousehold =
+              item.expenseType === 'casa' ||
+              Boolean(item.householdExpenseId) ||
+              Boolean(
+                item.category &&
+                  (item.category.toLowerCase().includes('(casa)') ||
+                    item.category.toLowerCase().includes('casa') ||
+                    item.category.toLowerCase().includes('supermercado') ||
+                    item.category.toLowerCase().includes('feira') ||
+                    item.category.toLowerCase().includes('mercado') ||
+                    item.category.toLowerCase().includes('aluguel') ||
+                    item.category.toLowerCase().includes('energia') ||
+                    item.category.toLowerCase().includes('luz') ||
+                    item.category.toLowerCase().includes('água') ||
+                    item.category.toLowerCase().includes('internet'))
+              ) ||
+              (dbState.householdExpenses || []).some(
+                (h: HouseholdExpenseItem) =>
+                  h.id === item.householdExpenseId ||
+                  h.name.toLowerCase() === (item.category || '').toLowerCase()
+              );
+            const householdItem = item.isEverydayHousehold
+              ? undefined
+              : (dbState.householdExpenses || []).find(
+                  (h: HouseholdExpenseItem) =>
+                    h.id === item.householdExpenseId ||
+                    h.name.toLowerCase() === (item.category || '').toLowerCase() ||
+                    (item.category && item.category.toLowerCase().includes(h.id.toLowerCase()))
+                );
+            let icon = '🛵';
+            if (isHousehold) {
+              icon = householdItem?.icon || '🏠';
+            } else if (item.category === 'combustivel') icon = '⛽';
+            else if (item.category === 'manutencao') icon = '🔧';
+            else if (item.category === 'pecas') icon = '⚙️';
+            else if (item.category === 'seguro') icon = '🛡️';
+            else if (item.category === 'documentacao') icon = '📄';
+            else if (item.category === 'lavagem') icon = '🧼';
+
+            const cat = allCategories.find(c => c.id === item.category) || { name: item.category };
+            const displayTitle = householdItem?.name || cat.name || item.category || 'Despesa';
+            return { isHousehold, icon, displayTitle };
+          };
+
+          const resolveGainMeta = (item: any) => {
+            const app = allApps.find(a => a.id === item.app) || {
+              name: item.app === 'ajuste' ? 'Ajuste de Saldo' : (item.app || 'Entregas Flex'),
+              icon: item.app === 'ajuste' ? '⚖️' : '📦',
+            };
+            const shiftLabel = resolveShiftLabel(item.shift);
+            const rev = Number(item.revenue || 0);
+            const km = Number(item.km || 0);
+            const avgKmBase = Math.max(20, financialIntelligence.dailyKm || 90);
+            const bikeCostPerKmRide =
+              (financialIntelligence.dailyFuelCost +
+                financialIntelligence.dailyMaintReserve +
+                financialIntelligence.dailyDocsReserve) /
+              avgKmBase;
+            const housePersonalPerKmRide =
+              (financialIntelligence.dailyHouseholdReserve +
+                financialIntelligence.dailyFoodCost) /
+              avgKmBase;
+            const netAfterBike = rev - (km > 0 ? km * bikeCostPerKmRide : 0);
+            const netAfterBikeAndHouse =
+              netAfterBike - (km > 0 ? km * housePersonalPerKmRide : 0);
+            return { app, shiftLabel, rev, km, netAfterBike, netAfterBikeAndHouse };
+          };
+
+          // Group items by date
+          const groupedByDate: Array<{ date: string; items: typeof allCombined; dayNet: number }> = [];
+          const dateMap = new Map<string, { date: string; items: typeof allCombined; dayNet: number }>();
+          allCombined.forEach(item => {
+            const dKey = item.date || todayIso;
+            let group = dateMap.get(dKey);
+            if (!group) {
+              group = { date: dKey, items: [], dayNet: 0 };
+              dateMap.set(dKey, group);
+              groupedByDate.push(group);
+            }
+            group.items.push(item);
+            if (!item.isCancelled) {
+              group.dayNet += item.itemType === 'ganho' ? Number(item.revenue || 0) : -Number(item.amount || 0);
+            }
+          });
+
+          const selectedObj = selectedHistoryItem
+            ? allCombined.find(x => x.id === selectedHistoryItem.id && x.itemType === selectedHistoryItem.type) || null
+            : null;
+
+          const closeSelectionMenu = () => {
+            setSelectedHistoryItem(null);
+            setConfirmDeleteHistoryItem(false);
+          };
+
+          return (
+            <div className="flex flex-col gap-3 sm:gap-4">
+              {/* Cabeçalho enxuto sem filtros */}
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <h1 className="text-lg sm:text-xl font-semibold tracking-tight leading-snug">
+                    Histórico
+                  </h1>
+                  <p className={`text-[11px] sm:text-xs mt-0.5 leading-snug ${mutedText}`}>
+                    {allCombined.length === 0
+                      ? 'Todos os seus ganhos e gastos aparecem aqui.'
+                      : `${allCombined.length} registro${allCombined.length === 1 ? '' : 's'} · toque em um item para anular, ativar ou editar`}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => openNewEntryModal('ganho', false)}
+                  className={`h-8 px-3 rounded-lg text-xs font-medium border cursor-pointer transition-colors shrink-0 inline-flex items-center gap-1.5 ${subtleBorder} ${tileBg} text-[#FF6A1A] hover:border-[#FF6A1A]/50`}
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  <span>Novo</span>
+                </button>
+              </div>
+
+              {/* Resumo compacto 2x2 no celular / 4 colunas no desktop */}
+              <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-2.5">
+                <div className={`rounded-xl border p-2.5 sm:p-3 min-w-0 ${subtleBorder} ${tileBg}`}>
+                  <div className={`text-[11px] font-medium truncate ${mutedText}`}>
+                    Ganhos ativos
+                  </div>
+                  <div className="mt-1 text-base sm:text-lg font-semibold tracking-tight tabular-nums truncate text-emerald-600 dark:text-emerald-400">
+                    {fmtMoney(activeGainsTotal)}
+                  </div>
+                  <div className={`mt-0.5 text-[10px] sm:text-[11px] truncate tabular-nums ${mutedText}`}>
+                    {activeGainsCount} {activeGainsCount === 1 ? 'entrada' : 'entradas'}
+                  </div>
                 </div>
 
-                {/* Filtro por Status (Todos / Ativos / Anulados) */}
-                <div className={`flex items-center gap-1 p-1 rounded-xl sm:rounded-2xl overflow-x-auto max-w-full no-scrollbar ${surfaceSubtle}`}>
-                  {[
-                    { id: 'all', label: 'Todos' },
-                    { id: 'active', label: 'Ativos' },
-                    { id: 'cancelled', label: '🚫 Anulados' },
-                  ].map(st => (
-                    <button
-                      key={st.id}
-                      onClick={() => setHistoryStatusFilter(st.id as any)}
-                      className={`px-3 py-1.5 sm:px-3.5 sm:py-2 rounded-xl text-xs font-bold cursor-pointer transition-colors whitespace-nowrap shrink-0 ${
-                        historyStatusFilter === st.id
-                          ? st.id === 'cancelled'
-                            ? 'bg-rose-600 text-white font-black'
-                            : 'bg-slate-200 text-black font-black'
-                          : mutedText
-                      }`}
-                    >
-                      {st.label}
-                    </button>
-                  ))}
+                <div className={`rounded-xl border p-2.5 sm:p-3 min-w-0 ${subtleBorder} ${tileBg}`}>
+                  <div className={`text-[11px] font-medium truncate ${mutedText}`}>
+                    Gastos ativos
+                  </div>
+                  <div className="mt-1 text-base sm:text-lg font-semibold tracking-tight tabular-nums truncate text-rose-600 dark:text-rose-400">
+                    {fmtMoney(activeExpensesTotal)}
+                  </div>
+                  <div className={`mt-0.5 text-[10px] sm:text-[11px] truncate tabular-nums ${mutedText}`}>
+                    {activeExpensesCount} {activeExpensesCount === 1 ? 'saída' : 'saídas'}
+                  </div>
+                </div>
+
+                <div
+                  className={`rounded-xl border p-2.5 sm:p-3 min-w-0 ${
+                    netBalance >= 0
+                      ? isDark
+                        ? 'bg-emerald-500/[0.06] border-emerald-500/20'
+                        : 'bg-emerald-50/70 border-emerald-200/70'
+                      : isDark
+                      ? 'bg-rose-500/[0.06] border-rose-500/20'
+                      : 'bg-rose-50/70 border-rose-200/70'
+                  }`}
+                >
+                  <div className={`text-[11px] font-medium truncate ${mutedText}`}>
+                    Saldo líquido
+                  </div>
+                  <div
+                    className={`mt-1 text-base sm:text-lg font-semibold tracking-tight tabular-nums truncate ${
+                      netBalance >= 0
+                        ? 'text-emerald-600 dark:text-emerald-400'
+                        : 'text-rose-600 dark:text-rose-400'
+                    }`}
+                  >
+                    {fmtMoney(netBalance)}
+                  </div>
+                  <div className={`mt-0.5 text-[10px] sm:text-[11px] truncate tabular-nums ${mutedText}`}>
+                    {netBalance >= 0 ? 'Resultado positivo' : 'Resultado negativo'}
+                  </div>
+                </div>
+
+                <div className={`rounded-xl border p-2.5 sm:p-3 min-w-0 ${subtleBorder} ${tileBg}`}>
+                  <div className={`text-[11px] font-medium truncate ${mutedText}`}>
+                    Anuladas
+                  </div>
+                  <div className={`mt-1 text-base sm:text-lg font-semibold tracking-tight tabular-nums truncate ${cancelledCount > 0 ? mutedText : ''}`}>
+                    {cancelledCount}
+                  </div>
+                  <div className={`mt-0.5 text-[10px] sm:text-[11px] truncate tabular-nums ${mutedText}`}>
+                    {cancelledCount > 0 ? `${fmtMoney(cancelledTotal)} ignorado` : 'Nenhuma anulada'}
+                  </div>
                 </div>
               </div>
-            </div>
 
-            <div className={`rounded-2xl sm:rounded-3xl p-4 sm:p-6 ${surfaceCard}`}>
-              {dbState.entries.length === 0 && dbState.expenses.length === 0 ? (
-                <div className="py-10 text-center flex flex-col items-center gap-3">
-                  <History className={`w-10 h-10 ${mutedText}`} />
+              {/* Lista de transações agrupadas por data */}
+              {allCombined.length === 0 ? (
+                <div className={`rounded-xl border p-8 sm:p-10 text-center flex flex-col items-center gap-2.5 ${subtleBorder} ${tileBg}`}>
+                  <History className={`w-8 h-8 opacity-60 ${mutedText}`} />
                   <div>
-                    <div className="text-sm sm:text-base font-extrabold">Nenhum registro salvo ainda</div>
-                    <p className={`text-xs sm:text-sm mt-1 max-w-md mx-auto ${mutedText}`}>
-                      Sua conta começa 100% zerada. Adicione sua primeira corrida ou gasto para acompanhar seu histórico.
+                    <div className="text-sm font-semibold">Nenhum registro salvo ainda</div>
+                    <p className={`text-xs mt-1 max-w-sm mx-auto ${mutedText}`}>
+                      Adicione seu primeiro ganho ou gasto para acompanhar tudo em um só lugar.
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={() => openNewEntryModal('ganho', false)}
-                    className="mt-1 px-4 py-2.5 rounded-xl text-xs font-bold bg-[#FF6A1A] text-black hover:bg-[#ff7b33] transition-colors cursor-pointer flex items-center gap-1.5"
+                    className="mt-1 h-9 px-4 rounded-xl text-xs font-semibold bg-[#FF6A1A] text-black hover:bg-[#ff7b33] transition-colors cursor-pointer inline-flex items-center gap-1.5"
                   >
-                    <Plus className="w-4 h-4 stroke-[2.5]" />
-                    <span>Adicionar Primeiro Registro</span>
+                    <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+                    <span>Adicionar primeiro registro</span>
                   </button>
                 </div>
               ) : (
-              <div className="flex flex-col divide-y divide-slate-800/40">
-                {[
-                  ...dbState.entries.map(e => ({ ...e, itemType: 'ganho' as const })),
-                  ...dbState.expenses.map(e => ({ ...e, itemType: 'gasto' as const })),
-                ]
-                  .filter(item => {
-                    if (historyStatusFilter === 'active' && item.isCancelled) return false;
-                    if (historyStatusFilter === 'cancelled' && !item.isCancelled) return false;
-                    if (historyTypeFilter === 'all') return true;
-                    if (historyTypeFilter !== item.itemType) return false;
-                    if (historySubFilter === 'all') return true;
-                    return item.itemType === 'ganho'
-                      ? item.app === historySubFilter
-                      : item.category === historySubFilter;
-                  })
-                  .sort((a, b) => b.date.localeCompare(a.date) || b.id - a.id)
-                  .map(item => {
-                    const [, m, d] = (item.date || todayStr()).split('-');
-                    if (item.itemType === 'ganho') {
-                      const app = allApps.find(a => a.id === item.app) || {
-                        name: item.app === 'ajuste' ? 'Ajuste de Saldo' : (item.app || 'Entregas Flex'),
-                        icon: item.app === 'ajuste' ? '⚖️' : '📦',
-                      };
-                      const shiftLabel = resolveShiftLabel(item.shift);
-                      const shift = shiftLabel ? { name: shiftLabel } : null;
-                      const rev = Number(item.revenue || 0);
-                      const km = Number(item.km || 0);
-                      const avgKmBase = Math.max(20, financialIntelligence.dailyKm || 90);
-                      const bikeCostPerKmRide =
-                        (financialIntelligence.dailyFuelCost +
-                          financialIntelligence.dailyMaintReserve +
-                          financialIntelligence.dailyDocsReserve) /
-                        avgKmBase;
-                      const housePersonalPerKmRide =
-                        (financialIntelligence.dailyHouseholdReserve +
-                          financialIntelligence.dailyFoodCost) /
-                        avgKmBase;
-                      const netAfterBike = rev - (km > 0 ? km * bikeCostPerKmRide : 0);
-                      const netAfterBikeAndHouse =
-                        netAfterBike - (km > 0 ? km * housePersonalPerKmRide : 0);
-
-                      return (
-                        <div
-                          key={`ganho-${item.id}`}
-                          className={`py-3 sm:py-4 flex items-center justify-between gap-2.5 transition-all ${
-                            item.isCancelled ? 'opacity-50 grayscale-[40%]' : ''
+                <div className="flex flex-col gap-3">
+                  {groupedByDate.map(group => (
+                    <div key={group.date} className={`rounded-xl border overflow-hidden ${subtleBorder} ${tileBg}`}>
+                      {/* Cabeçalho da data */}
+                      <div
+                        className={`px-3 sm:px-3.5 py-2 border-b flex items-center justify-between gap-2 ${subtleBorder} ${
+                          isDark ? 'bg-white/[0.015]' : 'bg-slate-50/70'
+                        }`}
+                      >
+                        <span className={`text-[11px] font-semibold tracking-tight ${mutedText}`}>
+                          {formatGroupDate(group.date)}
+                        </span>
+                        <span
+                          className={`text-[11px] font-medium tabular-nums ${
+                            group.dayNet > 0
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : group.dayNet < 0
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : mutedText
                           }`}
                         >
-                          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
-                            <span className="text-lg sm:text-xl shrink-0">{app.icon}</span>
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1.5 flex-wrap">
-                                <span className="text-xs sm:text-sm font-bold truncate">
-                                  {app.name} · {d}/{m}
-                                </span>
-                                {item.isCancelled && (
-                                  <span className="inline-block text-[10px] font-black px-1.5 py-0.2 rounded-md bg-rose-500/15 text-rose-400 border border-rose-500/30">
-                                    🚫 Anulado
-                                  </span>
-                                )}
-                              </div>
-                              <div className={`text-[11px] sm:text-xs tabular-nums truncate flex items-center gap-1.5 flex-wrap ${mutedText}`}>
-                                <span>{shift ? `${shift.name} · ` : ''}{item.km} km · {item.hours || 0}h</span>
-                                {accountsSummary.items.length > 0 && (() => {
-                                  const targetId = item.accountId && accountsSummary.byId[item.accountId]
-                                    ? item.accountId
-                                    : accountsSummary.defaultAccountId;
-                                  const acc = targetId ? accountsSummary.byId[targetId]?.account : undefined;
-                                  if (!acc) return null;
-                                  return (
-                                    <span className={`inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.2 rounded-md border ${dividerBorder} ${mutedText}`}>
-                                      <span>{acc.icon || ACCOUNT_TYPE_META[acc.type].defaultIcon}</span>
-                                      <span>{acc.name}</span>
-                                    </span>
-                                  );
-                                })()}
-                              </div>
-                              {km > 0 && !item.isCancelled && (
-                                <div className="flex items-center gap-1.5 flex-wrap mt-1 text-[10px] font-bold">
-                                  <span className="text-amber-400 tabular-nums">
-                                    🏍️ Moto: {fmtCurrencyExact(netAfterBike)}
-                                  </span>
-                                  <span className="text-slate-600">·</span>
-                                  <span
-                                    className={`tabular-nums ${
-                                      netAfterBikeAndHouse >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                          {group.dayNet >= 0 ? `+ ${fmtMoney(group.dayNet)}` : `- ${fmtMoney(Math.abs(group.dayNet))}`}
+                        </span>
+                      </div>
+
+                      {/* Itens do dia */}
+                      <div className={`flex flex-col divide-y ${rowDivider}`}>
+                        {group.items.map(item => {
+                          const isSelected =
+                            selectedHistoryItem?.id === item.id &&
+                            selectedHistoryItem?.type === item.itemType;
+                          const isVoided = Boolean(item.isCancelled);
+                          const acc =
+                            accountsSummary.items.length > 0 && item.accountId
+                              ? accountsSummary.byId[item.accountId]?.account
+                              : undefined;
+
+                          if (item.itemType === 'ganho') {
+                            const { app, shiftLabel, km, netAfterBike, netAfterBikeAndHouse } = resolveGainMeta(item);
+                            return (
+                              <button
+                                key={`ganho-${item.id}`}
+                                type="button"
+                                onClick={() => {
+                                  setConfirmDeleteHistoryItem(false);
+                                  setSelectedHistoryItem({ id: item.id, type: 'ganho' });
+                                }}
+                                className={`w-full text-left px-3 sm:px-3.5 py-2.5 sm:py-3 flex items-center justify-between gap-2.5 cursor-pointer transition-all ${
+                                  isSelected
+                                    ? isDark
+                                      ? 'bg-[#FF6A1A]/[0.08] ring-1 ring-inset ring-[#FF6A1A]/50'
+                                      : 'bg-orange-50/80 ring-1 ring-inset ring-[#FF6A1A]/50'
+                                    : isVoided
+                                    ? isDark
+                                      ? 'bg-slate-900/40 hover:bg-slate-800/40'
+                                      : 'bg-slate-100/70 hover:bg-slate-200/50'
+                                    : isDark
+                                    ? 'hover:bg-white/[0.03]'
+                                    : 'hover:bg-slate-50'
+                                }`}
+                              >
+                                <div className={`flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1 ${isVoided ? 'opacity-55 grayscale' : ''}`}>
+                                  <div
+                                    className={`w-8 h-8 sm:w-9 sm:h-9 rounded-lg border flex items-center justify-center text-base shrink-0 ${subtleBorder} ${
+                                      isVoided
+                                        ? isDark
+                                          ? 'bg-slate-800/60'
+                                          : 'bg-slate-200/70'
+                                        : isDark
+                                        ? 'bg-emerald-500/[0.08]'
+                                        : 'bg-emerald-50/70'
                                     }`}
                                   >
-                                    🏠 Livre c/ Casa: {fmtCurrencyExact(netAfterBikeAndHouse)}
-                                  </span>
+                                    {app.icon}
+                                  </div>
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                      <span
+                                        className={`text-xs sm:text-[13px] font-semibold truncate ${
+                                          isVoided ? 'line-through text-slate-400 dark:text-slate-500' : ''
+                                        }`}
+                                      >
+                                        {app.name}
+                                      </span>
+                                      {isVoided && (
+                                        <span
+                                          className={`text-[10px] font-medium px-1.5 py-0.5 rounded border shrink-0 ${
+                                            isDark
+                                              ? 'border-white/10 bg-white/[0.04] text-slate-400'
+                                              : 'border-slate-300 bg-slate-200/70 text-slate-500'
+                                          }`}
+                                        >
+                                          Anulada
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className={`text-[11px] tabular-nums truncate mt-0.5 ${isVoided ? 'text-slate-400 dark:text-slate-500' : mutedText}`}>
+                                      {shiftLabel ? `${shiftLabel} · ` : ''}
+                                      {item.km || 0} km · {item.hours || 0}h
+                                      {acc ? ` · ${acc.name}` : ''}
+                                    </div>
+                                    {km > 0 && !isVoided && (
+                                      <div className="flex items-center gap-1.5 flex-wrap mt-0.5 text-[10px] font-medium tabular-nums">
+                                        <span className="text-amber-600 dark:text-amber-400">
+                                          Moto {fmtCurrencyExact(netAfterBike)}
+                                        </span>
+                                        <span className={mutedText}>·</span>
+                                        <span className={netAfterBikeAndHouse >= 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-rose-600 dark:text-rose-400'}>
+                                          Livre {fmtCurrencyExact(netAfterBikeAndHouse)}
+                                        </span>
+                                      </div>
+                                    )}
+                                  </div>
                                 </div>
-                              )}
+
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <span
+                                    className={`text-xs sm:text-sm font-semibold tabular-nums whitespace-nowrap ${
+                                      isVoided
+                                        ? 'line-through text-slate-400 dark:text-slate-500'
+                                        : 'text-emerald-600 dark:text-emerald-400'
+                                    }`}
+                                  >
+                                    + {fmtMoney(item.revenue)}
+                                  </span>
+                                  {isSelected ? (
+                                    <span className="w-5 h-5 rounded-full bg-[#FF6A1A] text-black flex items-center justify-center shrink-0">
+                                      <Check className="w-3 h-3 stroke-[3]" />
+                                    </span>
+                                  ) : (
+                                    <ChevronRight className={`w-3.5 h-3.5 opacity-40 shrink-0 ${mutedText}`} />
+                                  )}
+                                </div>
+                              </button>
+                            );
+                          }
+
+                          const { isHousehold, icon, displayTitle } = resolveExpenseMeta(item);
+                          return (
+                            <button
+                              key={`gasto-${item.id}`}
+                              type="button"
+                              onClick={() => {
+                                setConfirmDeleteHistoryItem(false);
+                                setSelectedHistoryItem({ id: item.id, type: 'gasto' });
+                              }}
+                              className={`w-full text-left px-3 sm:px-3.5 py-2.5 sm:py-3 flex items-center justify-between gap-2.5 cursor-pointer transition-all ${
+                                isSelected
+                                  ? isDark
+                                    ? 'bg-[#FF6A1A]/[0.08] ring-1 ring-inset ring-[#FF6A1A]/50'
+                                    : 'bg-orange-50/80 ring-1 ring-inset ring-[#FF6A1A]/50'
+                                  : isVoided
+                                  ? isDark
+                                    ? 'bg-slate-900/40 hover:bg-slate-800/40'
+                                    : 'bg-slate-100/70 hover:bg-slate-200/50'
+                                  : isDark
+                                  ? 'hover:bg-white/[0.03]'
+                                  : 'hover:bg-slate-50'
+                              }`}
+                            >
+                              <div className={`flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1 ${isVoided ? 'opacity-55 grayscale' : ''}`}>
+                                <div
+                                  className={`w-8 h-8 sm:w-9 sm:h-9 rounded-lg border flex items-center justify-center text-base shrink-0 ${subtleBorder} ${
+                                    isVoided
+                                      ? isDark
+                                        ? 'bg-slate-800/60'
+                                        : 'bg-slate-200/70'
+                                      : isHousehold
+                                      ? isDark
+                                        ? 'bg-sky-500/[0.08]'
+                                        : 'bg-sky-50/70'
+                                      : isDark
+                                      ? 'bg-orange-500/[0.08]'
+                                      : 'bg-orange-50/70'
+                                  }`}
+                                >
+                                  {icon}
+                                </div>
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5 min-w-0">
+                                    <span
+                                      className={`text-xs sm:text-[13px] font-semibold truncate ${
+                                        isVoided ? 'line-through text-slate-400 dark:text-slate-500' : ''
+                                      }`}
+                                    >
+                                      {displayTitle}
+                                    </span>
+                                    {isVoided && (
+                                      <span
+                                        className={`text-[10px] font-medium px-1.5 py-0.5 rounded border shrink-0 ${
+                                          isDark
+                                            ? 'border-white/10 bg-white/[0.04] text-slate-400'
+                                            : 'border-slate-300 bg-slate-200/70 text-slate-500'
+                                        }`}
+                                      >
+                                        Anulada
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className={`text-[11px] truncate mt-0.5 ${isVoided ? 'text-slate-400 dark:text-slate-500' : mutedText}`}>
+                                    {isHousehold ? 'Casa' : 'Moto'}
+                                    {acc ? ` · ${acc.name}` : ''}
+                                    {item.description ? ` · ${item.description}` : ''}
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="flex items-center gap-2 shrink-0">
+                                <span
+                                  className={`text-xs sm:text-sm font-semibold tabular-nums whitespace-nowrap ${
+                                    isVoided
+                                      ? 'line-through text-slate-400 dark:text-slate-500'
+                                      : 'text-rose-600 dark:text-rose-400'
+                                  }`}
+                                >
+                                  - {fmtMoney(item.amount)}
+                                </span>
+                                {isSelected ? (
+                                  <span className="w-5 h-5 rounded-full bg-[#FF6A1A] text-black flex items-center justify-center shrink-0">
+                                    <Check className="w-3 h-3 stroke-[3]" />
+                                  </span>
+                                ) : (
+                                  <ChevronRight className={`w-3.5 h-3.5 opacity-40 shrink-0 ${mutedText}`} />
+                                )}
+                              </div>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {/* Menu de ações ao selecionar uma transação */}
+              {selectedObj && (() => {
+                const isGain = selectedObj.itemType === 'ganho';
+                const isVoided = Boolean(selectedObj.isCancelled);
+                const meta = isGain ? resolveGainMeta(selectedObj) : resolveExpenseMeta(selectedObj);
+                const title = isGain ? (meta as ReturnType<typeof resolveGainMeta>).app.name : (meta as ReturnType<typeof resolveExpenseMeta>).displayTitle;
+                const icon = isGain ? (meta as ReturnType<typeof resolveGainMeta>).app.icon : (meta as ReturnType<typeof resolveExpenseMeta>).icon;
+                const val = isGain ? Number(selectedObj.revenue || 0) : Number(selectedObj.amount || 0);
+                const acc =
+                  accountsSummary.items.length > 0 && selectedObj.accountId
+                    ? accountsSummary.byId[selectedObj.accountId]?.account
+                    : undefined;
+                const subtitle = isGain
+                  ? `${formatGroupDate(selectedObj.date)} · ${selectedObj.km || 0} km${acc ? ` · ${acc.name}` : ''}`
+                  : `${formatGroupDate(selectedObj.date)} · ${(meta as ReturnType<typeof resolveExpenseMeta>).isHousehold ? 'Casa' : 'Moto'}${acc ? ` · ${acc.name}` : ''}`;
+
+                return (
+                  <div
+                    className="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] flex items-end sm:items-center justify-center p-0 sm:p-4"
+                    onClick={closeSelectionMenu}
+                  >
+                    <div
+                      onClick={e => e.stopPropagation()}
+                      className={`w-full max-w-md rounded-t-2xl sm:rounded-2xl border p-4 sm:p-5 pb-6 sm:pb-5 animate-in fade-in slide-in-from-bottom-4 sm:zoom-in-95 duration-200 ${subtleBorder} ${modalSurface}`}
+                    >
+                      {/* Cabeçalho do item selecionado */}
+                      <div className={`flex items-start justify-between gap-3 pb-3.5 border-b ${subtleBorder}`}>
+                        <div className={`flex items-center gap-3 min-w-0 flex-1 ${isVoided ? 'opacity-65 grayscale' : ''}`}>
+                          <div
+                            className={`w-10 h-10 rounded-xl border flex items-center justify-center text-lg shrink-0 ${subtleBorder} ${
+                              isVoided
+                                ? isDark
+                                  ? 'bg-slate-800/60'
+                                  : 'bg-slate-200/70'
+                                : isGain
+                                ? isDark
+                                  ? 'bg-emerald-500/10'
+                                  : 'bg-emerald-50'
+                                : isDark
+                                ? 'bg-rose-500/10'
+                                : 'bg-rose-50'
+                            }`}
+                          >
+                            {icon}
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className={`text-sm font-semibold truncate ${isVoided ? 'line-through text-slate-400' : ''}`}>
+                              {title}
+                            </div>
+                            <div className={`text-[11px] truncate mt-0.5 ${mutedText}`}>
+                              {subtitle}
+                            </div>
+                            <div className="flex items-center gap-2 mt-1">
+                              <span
+                                className={`text-sm font-semibold tabular-nums ${
+                                  isVoided
+                                    ? 'line-through text-slate-400'
+                                    : isGain
+                                    ? 'text-emerald-600 dark:text-emerald-400'
+                                    : 'text-rose-600 dark:text-rose-400'
+                                }`}
+                              >
+                                {isGain ? `+ ${fmtMoney(val)}` : `- ${fmtMoney(val)}`}
+                              </span>
+                              <span
+                                className={`text-[10px] font-medium px-1.5 py-0.5 rounded border ${
+                                  isVoided
+                                    ? isDark
+                                      ? 'border-white/10 bg-white/[0.05] text-slate-400'
+                                      : 'border-slate-300 bg-slate-100 text-slate-500'
+                                    : isDark
+                                    ? 'border-emerald-500/25 bg-emerald-500/10 text-emerald-400'
+                                    : 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                                }`}
+                              >
+                                {isVoided ? 'Anulada' : 'Ativa'}
+                              </span>
                             </div>
                           </div>
-
-                          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-                            <span className={`text-xs sm:text-base font-black tabular-nums whitespace-nowrap ${
-                              item.isCancelled ? 'line-through text-slate-500' : 'text-emerald-400'
-                            }`}>
-                              + {fmtMoney(item.revenue)}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => toggleEntryOrExpenseCancelled(item.id, 'ganho')}
-                              className={`p-1.5 sm:p-2 rounded-lg sm:rounded-xl cursor-pointer transition-colors ${
-                                item.isCancelled
-                                  ? 'bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/30'
-                                  : `${surfaceSubtle} hover:border-amber-500 text-slate-400 hover:text-amber-400`
-                              }`}
-                              title={item.isCancelled ? 'Ativar ganho (voltará a somar nos totais e saldo)' : 'Anular ganho (não somará nos totais nem no saldo)'}
-                            >
-                              {item.isCancelled ? (
-                                <CheckCircle2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-400" />
-                              ) : (
-                                <Ban className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                              )}
-                            </button>
-                            <button
-                              onClick={() => openEditHistoryItem(item, 'ganho')}
-                              className={`p-1.5 sm:p-2 rounded-lg sm:rounded-xl ${surfaceSubtle} hover:border-[#FF6A1A] cursor-pointer`}
-                              title="Editar registro"
-                            >
-                              <Edit3 className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#FF6A1A]" />
-                            </button>
-                            <button
-                              onClick={() =>
-                                persistAndEnqueueWorkManager({
-                                  ...dbState,
-                                  entries: dbState.entries.filter(e => e.id !== item.id),
-                                  deletedEntryIds: Array.from(
-                                    new Set([...(dbState.deletedEntryIds || []), Number(item.id)])
-                                  ),
-                                })
-                              }
-                              className={`p-1.5 sm:p-2 rounded-lg sm:rounded-xl ${surfaceSubtle} hover:border-rose-500 cursor-pointer`}
-                              title="Excluir registro"
-                            >
-                              <Trash2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-rose-400" />
-                            </button>
-                          </div>
                         </div>
-                      );
-                    } else {
-                      const isHousehold =
-                        item.expenseType === 'casa' ||
-                        Boolean(item.householdExpenseId) ||
-                        Boolean(
-                          item.category &&
-                            (item.category.toLowerCase().includes('(casa)') ||
-                              item.category.toLowerCase().includes('casa') ||
-                              item.category.toLowerCase().includes('supermercado') ||
-                              item.category.toLowerCase().includes('feira') ||
-                              item.category.toLowerCase().includes('mercado') ||
-                              item.category.toLowerCase().includes('aluguel') ||
-                              item.category.toLowerCase().includes('energia') ||
-                              item.category.toLowerCase().includes('luz') ||
-                              item.category.toLowerCase().includes('água') ||
-                              item.category.toLowerCase().includes('internet'))
-                        ) ||
-                        (dbState.householdExpenses || []).some(
-                          (h: HouseholdExpenseItem) =>
-                            h.id === item.householdExpenseId ||
-                            h.name.toLowerCase() === (item.category || '').toLowerCase()
-                        );
-                      const householdItem = item.isEverydayHousehold
-                        ? undefined
-                        : (dbState.householdExpenses || []).find(
-                            (h: HouseholdExpenseItem) =>
-                              h.id === item.householdExpenseId ||
-                              h.name.toLowerCase() === (item.category || '').toLowerCase() ||
-                              (item.category && item.category.toLowerCase().includes(h.id.toLowerCase()))
-                          );
 
-                      const getExpenseIcon = () => {
-                        if (isHousehold) {
-                          return householdItem?.icon || '🏠';
-                        }
-                        if (item.category === 'combustivel') return '⛽';
-                        if (item.category === 'manutencao') return '🔧';
-                        if (item.category === 'pecas') return '⚙️';
-                        if (item.category === 'seguro') return '🛡️';
-                        if (item.category === 'documentacao') return '📄';
-                        if (item.category === 'lavagem') return '🧼';
-                        return '🛵';
-                      };
+                        <button
+                          type="button"
+                          onClick={closeSelectionMenu}
+                          className={`p-1.5 rounded-lg border cursor-pointer transition-colors shrink-0 ${subtleBorder} ${tileBg} ${mutedText} hover:text-current`}
+                          title="Fechar"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
 
-                      const cat = allCategories.find(c => c.id === item.category) || { name: item.category };
-                      const displayTitle = householdItem?.name || cat.name || item.category;
-
-                      return (
-                        <div
-                          key={`gasto-${item.id}`}
-                          className={`py-3 sm:py-4 flex items-center justify-between gap-2.5 transition-all ${
-                            item.isCancelled ? 'opacity-50 grayscale-[40%]' : ''
+                      {/* Ações */}
+                      <div className="flex flex-col gap-2 pt-3.5">
+                        {/* Anular ou Deixar ativa */}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            toggleEntryOrExpenseCancelled(selectedObj.id, selectedObj.itemType);
+                            closeSelectionMenu();
+                          }}
+                          className={`w-full rounded-xl border px-3.5 py-3 flex items-center gap-3 text-left cursor-pointer transition-colors ${
+                            isVoided
+                              ? isDark
+                                ? 'border-emerald-500/30 bg-emerald-500/10 hover:bg-emerald-500/15 text-emerald-300'
+                                : 'border-emerald-200 bg-emerald-50 hover:bg-emerald-100/80 text-emerald-800'
+                              : isDark
+                              ? 'border-white/10 bg-white/[0.03] hover:bg-white/[0.06] text-slate-200'
+                              : 'border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-800'
                           }`}
                         >
-                          <div className="flex items-center gap-2.5 sm:gap-3 min-w-0 flex-1">
-                            <span className="text-lg sm:text-xl shrink-0">
-                              {getExpenseIcon()}
-                            </span>
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1.5 flex-wrap">
-                                <span className="text-xs sm:text-sm font-bold truncate">
-                                  {displayTitle} · {d}/{m}
-                                </span>
-                                {item.isCancelled && (
-                                  <span className="inline-block text-[10px] font-black px-1.5 py-0.2 rounded-md bg-rose-500/15 text-rose-400 border border-rose-500/30">
-                                    🚫 Anulado
-                                  </span>
-                                )}
-                              </div>
-                              <div className={`text-[11px] sm:text-xs ${mutedText} truncate flex items-center gap-1.5 mt-0.5`}>
-                                <span className={`inline-block text-[10px] font-bold px-1.5 py-0.2 rounded-md border ${
-                                  isHousehold
-                                    ? 'bg-amber-500/15 text-amber-400 border-amber-500/30'
-                                    : 'bg-orange-500/15 text-orange-400 border-orange-500/30'
-                                }`}>
-                                  {isHousehold ? '🏠 Casa & Família' : '🛵 Despesa Moto'}
-                                </span>
-                                {accountsSummary.items.length > 0 && (() => {
-                                  const targetId = item.accountId && accountsSummary.byId[item.accountId]
-                                    ? item.accountId
-                                    : accountsSummary.defaultAccountId;
-                                  const acc = targetId ? accountsSummary.byId[targetId]?.account : undefined;
-                                  if (!acc) return null;
-                                  return (
-                                    <span className={`inline-flex items-center gap-0.5 text-[10px] font-bold px-1.5 py-0.2 rounded-md border ${dividerBorder} ${mutedText} shrink-0`}>
-                                      <span>{acc.icon || ACCOUNT_TYPE_META[acc.type].defaultIcon}</span>
-                                      <span>{acc.name}</span>
-                                    </span>
-                                  );
-                                })()}
-                                {item.description && (
-                                  <span className="truncate italic">· {item.description}</span>
-                                )}
-                              </div>
+                          {isVoided ? (
+                            <CheckCircle2 className="w-4 h-4 text-emerald-500 shrink-0" />
+                          ) : (
+                            <Ban className="w-4 h-4 text-slate-400 shrink-0" />
+                          )}
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs sm:text-[13px] font-semibold leading-tight">
+                              {isVoided ? 'Deixar ativa novamente' : 'Anular operação'}
+                            </div>
+                            <div className={`text-[11px] mt-0.5 leading-snug ${isVoided ? 'opacity-80' : mutedText}`}>
+                              {isVoided
+                                ? 'Volta a ficar colorida e a somar nos totais e saldo.'
+                                : 'Fica cinza e deixa de somar nos totais e no saldo.'}
                             </div>
                           </div>
+                        </button>
 
-                          <div className="flex items-center gap-1.5 sm:gap-2.5 shrink-0">
-                            <span className={`text-xs sm:text-base font-black tabular-nums whitespace-nowrap ${
-                              item.isCancelled ? 'line-through text-slate-500' : 'text-rose-400'
-                            }`}>
-                              - {fmtMoney(item.amount)}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => toggleEntryOrExpenseCancelled(item.id, 'gasto')}
-                              className={`p-1.5 sm:p-2 rounded-lg sm:rounded-xl cursor-pointer transition-colors ${
-                                item.isCancelled
-                                  ? 'bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 hover:bg-emerald-500/30'
-                                  : `${surfaceSubtle} hover:border-amber-500 text-slate-400 hover:text-amber-400`
-                              }`}
-                              title={item.isCancelled ? 'Ativar despesa (voltará a somar nos totais e saldo)' : 'Anular despesa (não somará nos totais nem no saldo)'}
-                            >
-                              {item.isCancelled ? (
-                                <CheckCircle2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-400" />
-                              ) : (
-                                <Ban className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
-                              )}
-                            </button>
-                            <button
-                              onClick={() => openEditHistoryItem(item, 'gasto')}
-                              className={`p-1.5 sm:p-2 rounded-lg sm:rounded-xl ${surfaceSubtle} hover:border-[#FF6A1A] cursor-pointer`}
-                              title="Editar despesa"
-                            >
-                              <Edit3 className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#FF6A1A]" />
-                            </button>
-                            <button
-                              onClick={() =>
-                                persistAndEnqueueWorkManager({
-                                  ...dbState,
-                                  expenses: dbState.expenses.filter(e => e.id !== item.id),
-                                  deletedExpenseIds: Array.from(
-                                    new Set([...(dbState.deletedExpenseIds || []), Number(item.id)])
-                                  ),
-                                })
-                              }
-                              className={`p-1.5 sm:p-2 rounded-lg sm:rounded-xl ${surfaceSubtle} hover:border-rose-500 cursor-pointer`}
-                              title="Excluir despesa"
-                            >
-                              <Trash2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-rose-400" />
-                            </button>
+                        {/* Editar */}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            closeSelectionMenu();
+                            openEditHistoryItem(selectedObj, selectedObj.itemType);
+                          }}
+                          className={`w-full rounded-xl border px-3.5 py-2.5 flex items-center gap-3 text-left cursor-pointer transition-colors ${subtleBorder} ${tileBg} hover:border-[#FF6A1A]/50`}
+                        >
+                          <Edit3 className="w-4 h-4 text-[#FF6A1A] shrink-0" />
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs sm:text-[13px] font-semibold leading-tight">
+                              Editar registro
+                            </div>
+                            <div className={`text-[11px] mt-0.5 ${mutedText}`}>
+                              Alterar valor, data, conta ou status
+                            </div>
                           </div>
-                        </div>
-                      );
-                    }
-                  })}
-              </div>
-              )}
+                        </button>
+
+                        {/* Excluir com confirmação inline */}
+                        {confirmDeleteHistoryItem ? (
+                          <div
+                            className={`rounded-xl border p-3 flex items-center justify-between gap-2 ${
+                              isDark
+                                ? 'border-rose-500/30 bg-rose-500/10'
+                                : 'border-rose-200 bg-rose-50'
+                            }`}
+                          >
+                            <span className="text-xs font-medium text-rose-600 dark:text-rose-300">
+                              Excluir permanentemente?
+                            </span>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteHistoryItem(false)}
+                                className={`h-7 px-2.5 rounded-lg border text-[11px] font-medium cursor-pointer ${subtleBorder} ${tileBg}`}
+                              >
+                                Não
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (selectedObj.itemType === 'ganho') {
+                                    persistAndEnqueueWorkManager({
+                                      ...dbState,
+                                      entries: dbState.entries.filter(e => e.id !== selectedObj.id),
+                                      deletedEntryIds: Array.from(
+                                        new Set([...(dbState.deletedEntryIds || []), Number(selectedObj.id)])
+                                      ),
+                                    });
+                                  } else {
+                                    persistAndEnqueueWorkManager({
+                                      ...dbState,
+                                      expenses: dbState.expenses.filter(e => e.id !== selectedObj.id),
+                                      deletedExpenseIds: Array.from(
+                                        new Set([...(dbState.deletedExpenseIds || []), Number(selectedObj.id)])
+                                      ),
+                                    });
+                                  }
+                                  closeSelectionMenu();
+                                }}
+                                className="h-7 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-semibold cursor-pointer"
+                              >
+                                Excluir
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteHistoryItem(true)}
+                            className={`w-full rounded-xl border px-3.5 py-2.5 flex items-center gap-3 text-left cursor-pointer transition-colors ${subtleBorder} ${tileBg} hover:border-rose-500/40`}
+                          >
+                            <Trash2 className="w-4 h-4 text-rose-500 shrink-0" />
+                            <span className="text-xs sm:text-[13px] font-semibold text-rose-600 dark:text-rose-400">
+                              Excluir registro
+                            </span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                );
+              })()}
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* ================= ABA 5: PROGRESSO, ESTATÍSTICAS & CONQUISTAS ================= */}
         {activeTab === 'progress' && (
@@ -19460,6 +19429,67 @@ export default function App() {
                   }
                   accent={entryMode === 'ganho' ? 'emerald' : 'orange'}
                 />
+              </div>
+            )}
+
+            {editingEntryId !== null && (
+              <div
+                className={`mt-4 rounded-xl border p-3 flex items-center justify-between gap-3 transition-colors ${
+                  editingEntryIsCancelled
+                    ? isDark
+                      ? 'border-white/10 bg-slate-900/50'
+                      : 'border-slate-300 bg-slate-100/80'
+                    : isDark
+                    ? 'border-emerald-500/25 bg-emerald-500/[0.06]'
+                    : 'border-emerald-200/80 bg-emerald-50/70'
+                }`}
+              >
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className={`w-2 h-2 rounded-full shrink-0 ${
+                        editingEntryIsCancelled ? 'bg-slate-400' : 'bg-emerald-500'
+                      }`}
+                    />
+                    <span
+                      className={`text-xs font-semibold ${
+                        editingEntryIsCancelled
+                          ? 'text-slate-500 dark:text-slate-400'
+                          : 'text-emerald-700 dark:text-emerald-400'
+                      }`}
+                    >
+                      {editingEntryIsCancelled ? 'Operação anulada' : 'Operação ativa'}
+                    </span>
+                  </div>
+                  <p className={`text-[11px] mt-0.5 leading-snug ${mutedText}`}>
+                    {editingEntryIsCancelled
+                      ? 'Fica cinza e não soma nos totais nem no saldo.'
+                      : 'Soma normalmente nos totais e no saldo.'}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditingEntryIsCancelled(prev => !prev)}
+                  className={`h-8 px-3 rounded-lg border text-xs font-semibold cursor-pointer transition-colors shrink-0 inline-flex items-center gap-1.5 ${
+                    editingEntryIsCancelled
+                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/25'
+                      : isDark
+                      ? 'border-white/15 bg-white/[0.05] text-slate-300 hover:bg-white/[0.1]'
+                      : 'border-slate-300 bg-white text-slate-700 hover:bg-slate-100'
+                  }`}
+                >
+                  {editingEntryIsCancelled ? (
+                    <>
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      <span>Ativar</span>
+                    </>
+                  ) : (
+                    <>
+                      <Ban className="w-3.5 h-3.5" />
+                      <span>Anular</span>
+                    </>
+                  )}
+                </button>
               </div>
             )}
 

@@ -239,8 +239,7 @@ export function computeAccountBalances(
   for (const e of entries || []) {
     if (!e || e.isCancelled) continue;
     const amt = Number(e.revenue) || 0;
-    const targetId =
-      e.accountId && idSet.has(e.accountId) ? e.accountId : defaultAccountId;
+    const targetId = e.accountId && idSet.has(e.accountId) ? e.accountId : null;
     if (targetId && map[targetId]) {
       map[targetId].inflows += amt;
       map[targetId].txCount += 1;
@@ -252,8 +251,7 @@ export function computeAccountBalances(
   for (const ex of expenses || []) {
     if (!ex || ex.isCancelled) continue;
     const amt = Number(ex.amount) || 0;
-    const targetId =
-      ex.accountId && idSet.has(ex.accountId) ? ex.accountId : defaultAccountId;
+    const targetId = ex.accountId && idSet.has(ex.accountId) ? ex.accountId : null;
     if (targetId && map[targetId]) {
       map[targetId].outflows += amt;
       map[targetId].txCount += 1;
@@ -1091,35 +1089,44 @@ export const AccountsSettingsSection: React.FC<AccountsSettingsSectionProps> = (
 
       {/* Resumo consolidado */}
       {summary.items.length > 0 && (
-        <div className={`grid grid-cols-3 gap-2 py-2.5 border-y ${dividerBorder}`}>
-          <div className="min-w-0">
-            <span className={`block text-[10px] font-bold uppercase ${mutedText}`}>
-              Patrimônio Total
-            </span>
-            <span
-              className={`text-sm sm:text-base font-black tabular-nums truncate block ${
-                summary.totalPatrimonio >= 0 ? primaryText : 'text-rose-400'
-              }`}
-            >
-              {fmtBRL(summary.totalPatrimonio)}
-            </span>
+        <div className="flex flex-col gap-1.5">
+          <div className={`grid grid-cols-3 gap-2 py-2.5 border-y ${dividerBorder}`}>
+            <div className="min-w-0">
+              <span className={`block text-[10px] font-bold uppercase ${mutedText}`}>
+                Patrimônio Total
+              </span>
+              <span
+                className={`text-sm sm:text-base font-black tabular-nums truncate block ${
+                  summary.totalPatrimonio >= 0 ? primaryText : 'text-rose-400'
+                }`}
+              >
+                {fmtBRL(summary.totalPatrimonio)}
+              </span>
+            </div>
+            <div className="min-w-0">
+              <span className={`block text-[10px] font-bold uppercase ${mutedText}`}>
+                Disponível
+              </span>
+              <span className="text-sm sm:text-base font-black tabular-nums text-emerald-500 dark:text-emerald-400 truncate block">
+                {fmtBRL(summary.totalAvailable)}
+              </span>
+            </div>
+            <div className="min-w-0">
+              <span className={`block text-[10px] font-bold uppercase ${mutedText}`}>
+                Investido
+              </span>
+              <span className="text-sm sm:text-base font-black tabular-nums text-violet-500 dark:text-violet-400 truncate block">
+                {fmtBRL(summary.totalInvested)}
+              </span>
+            </div>
           </div>
-          <div className="min-w-0">
-            <span className={`block text-[10px] font-bold uppercase ${mutedText}`}>
-              Disponível
-            </span>
-            <span className="text-sm sm:text-base font-black tabular-nums text-emerald-500 dark:text-emerald-400 truncate block">
-              {fmtBRL(summary.totalAvailable)}
-            </span>
-          </div>
-          <div className="min-w-0">
-            <span className={`block text-[10px] font-bold uppercase ${mutedText}`}>
-              Investido
-            </span>
-            <span className="text-sm sm:text-base font-black tabular-nums text-violet-500 dark:text-violet-400 truncate block">
-              {fmtBRL(summary.totalInvested)}
-            </span>
-          </div>
+          {Math.abs(summary.unallocatedBalance) >= 0.01 && (
+            <p className={`text-[11px] leading-snug ${mutedText}`}>
+              Lançamentos anteriores sem conta vinculada:{' '}
+              <span className="font-semibold tabular-nums">{fmtBRL(summary.unallocatedBalance)}</span>{' '}
+              (não somados em contas novas).
+            </p>
+          )}
         </div>
       )}
 
@@ -1405,8 +1412,9 @@ export const AccountBalanceStrip: React.FC<AccountBalanceStripProps> = ({
   onOpenTransfer,
   compact = false,
 }) => {
-  const dividerBorder = isDark ? 'border-neutral-800' : 'border-slate-200';
-  const mutedText = isDark ? 'text-slate-400' : 'text-slate-600';
+  const dividerBorder = isDark ? 'border-white/[0.08]' : 'border-slate-200/80';
+  const tileSurface = isDark ? 'bg-white/[0.025]' : 'bg-slate-50/70';
+  const mutedText = isDark ? 'text-slate-400' : 'text-slate-500';
   const primaryText = isDark ? 'text-slate-100' : 'text-slate-900';
 
   if (summary.items.length === 0) {
@@ -1414,15 +1422,17 @@ export const AccountBalanceStrip: React.FC<AccountBalanceStripProps> = ({
       <button
         type="button"
         onClick={onManageAccounts}
-        className={`w-full mt-3 px-3 py-2 rounded-xl border border-dashed ${dividerBorder} hover:border-[#FF6A1A]/60 bg-transparent flex items-center justify-between gap-2 text-left transition-colors cursor-pointer`}
+        className={`w-full mt-2 px-3 py-2 rounded-xl border ${dividerBorder} ${tileSurface} hover:border-[#FF6A1A]/50 flex items-center justify-between gap-2 text-left transition-colors cursor-pointer`}
       >
         <div className="flex items-center gap-2 min-w-0">
           <Wallet className="w-3.5 h-3.5 text-[#FF6A1A] shrink-0" />
-          <span className={`text-[11px] font-bold truncate ${mutedText}`}>
-            Dividir saldo entre <span className={primaryText}>Carteira</span>, <span className={primaryText}>Banco</span> e <span className={primaryText}>Investimentos</span>
+          <span className={`text-[11px] font-medium truncate ${mutedText}`}>
+            Dividir saldo entre <span className={`font-semibold ${primaryText}`}>Carteira</span>,{' '}
+            <span className={`font-semibold ${primaryText}`}>Banco</span> e{' '}
+            <span className={`font-semibold ${primaryText}`}>Investimentos</span>
           </span>
         </div>
-        <span className="text-[11px] font-black text-[#FF6A1A] shrink-0 flex items-center gap-0.5">
+        <span className="text-[11px] font-semibold text-[#FF6A1A] shrink-0 flex items-center gap-0.5 whitespace-nowrap">
           Configurar
           <ChevronRight className="w-3.5 h-3.5" />
         </span>
@@ -1431,23 +1441,31 @@ export const AccountBalanceStrip: React.FC<AccountBalanceStripProps> = ({
   }
 
   return (
-    <div className={`${compact ? 'mt-3' : 'mt-4'} pt-3 border-t ${dividerBorder}`}>
-      <div className="flex items-center justify-between gap-2 mb-2 flex-wrap">
+    <div className={compact ? 'mt-1' : 'mt-3'}>
+      <div className="flex items-center justify-between gap-2 mb-2">
         <div className="flex items-center gap-1.5 min-w-0">
-          <Wallet className="w-3.5 h-3.5 text-[#FF6A1A] shrink-0" />
-          <span className={`text-[10px] font-black uppercase tracking-wider ${mutedText}`}>
-            Saldo por Conta / Carteira
+          <span className={`text-[11px] font-semibold ${mutedText} whitespace-nowrap`}>
+            Contas e carteiras
           </span>
-          <span className={`text-[10px] font-bold tabular-nums ${primaryText}`}>
-            · {fmtBRL(summary.totalPatrimonio)}
+          <span className={`text-[11px] ${mutedText}`} aria-hidden="true">·</span>
+          <span className={`text-[11px] font-bold tabular-nums ${primaryText} truncate`}>
+            {fmtBRL(summary.totalPatrimonio)}
           </span>
+          {summary.totalInvested > 0 && (
+            <>
+              <span className={`hidden sm:inline text-[11px] ${mutedText}`} aria-hidden="true">·</span>
+              <span className={`hidden sm:inline text-[11px] tabular-nums ${mutedText}`}>
+                Investido <strong className="text-violet-500 dark:text-violet-400 font-semibold">{fmtBRL(summary.totalInvested)}</strong>
+              </span>
+            </>
+          )}
         </div>
         <div className="flex items-center gap-1.5 shrink-0">
           {summary.items.length >= 2 && (
             <button
               type="button"
               onClick={() => onOpenTransfer()}
-              className="px-2 py-0.5 rounded-lg text-[10px] font-bold border border-sky-500/40 text-sky-500 dark:text-sky-400 hover:border-sky-500/70 bg-transparent cursor-pointer flex items-center gap-1"
+              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold border ${dividerBorder} ${tileSurface} text-sky-600 dark:text-sky-400 hover:border-sky-500/50 cursor-pointer flex items-center gap-1 whitespace-nowrap transition-colors`}
             >
               <ArrowLeftRight className="w-3 h-3" />
               <span>Transferir</span>
@@ -1456,36 +1474,36 @@ export const AccountBalanceStrip: React.FC<AccountBalanceStripProps> = ({
           <button
             type="button"
             onClick={onManageAccounts}
-            className={`px-2 py-0.5 rounded-lg text-[10px] font-bold border ${dividerBorder} ${mutedText} hover:text-[#FF6A1A] hover:border-[#FF6A1A]/50 bg-transparent cursor-pointer`}
+            className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold ${mutedText} hover:text-[#FF6A1A] bg-transparent cursor-pointer whitespace-nowrap transition-colors`}
           >
             Gerenciar
           </button>
         </div>
       </div>
 
-      <div className={`grid ${compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-4'} gap-2`}>
+      <div className={`grid grid-cols-2 ${compact ? 'sm:grid-cols-3 lg:grid-cols-4' : 'sm:grid-cols-3 lg:grid-cols-4'} gap-2`}>
         {summary.items.map(item => {
           const acc = item.account;
           const colorStyle = ACCOUNT_COLOR_STYLES[acc.color || ACCOUNT_TYPE_META[acc.type].defaultColor];
           return (
             <div
               key={acc.id}
-              className={`px-2.5 py-2 rounded-xl border ${dividerBorder} bg-transparent flex flex-col gap-0.5 min-w-0`}
+              className={`px-3 py-2 rounded-xl border ${dividerBorder} ${tileSurface} flex flex-col gap-0.5 min-w-0`}
             >
               <div className="flex items-center justify-between gap-1 min-w-0">
-                <div className="flex items-center gap-1 min-w-0">
+                <div className="flex items-center gap-1.5 min-w-0">
                   <span className="text-xs shrink-0">{acc.icon || ACCOUNT_TYPE_META[acc.type].defaultIcon}</span>
-                  <span className={`text-[11px] font-bold truncate ${primaryText}`}>
+                  <span className={`text-[11px] font-medium truncate ${mutedText}`}>
                     {acc.name}
                   </span>
                 </div>
                 {acc.type === 'investimento' && (
-                  <span className={`text-[9px] font-bold shrink-0 ${colorStyle.text}`}>INV</span>
+                  <span className={`text-[10px] font-semibold shrink-0 ${colorStyle.text}`}>Inv</span>
                 )}
               </div>
               <div
-                className={`text-xs sm:text-sm font-black tabular-nums truncate ${
-                  item.balance >= 0 ? colorStyle.text : 'text-rose-500 dark:text-rose-400'
+                className={`text-sm font-bold tabular-nums tracking-tight truncate ${
+                  item.balance >= 0 ? primaryText : 'text-rose-500 dark:text-rose-400'
                 }`}
               >
                 {fmtBRL(item.balance)}
@@ -1496,20 +1514,20 @@ export const AccountBalanceStrip: React.FC<AccountBalanceStripProps> = ({
       </div>
 
       {summary.totalInvested > 0 && (
-        <div className={`mt-2 flex items-center gap-3 text-[10px] font-semibold flex-wrap ${mutedText}`}>
+        <div className={`sm:hidden mt-1.5 flex items-center gap-2 text-[11px] font-medium ${mutedText}`}>
           <span>
-            Disponível:{' '}
-            <strong className="text-emerald-500 dark:text-emerald-400 tabular-nums">
-              {fmtBRL(summary.totalAvailable)}
-            </strong>
+            Disp. <strong className="text-emerald-500 dark:text-emerald-400 tabular-nums font-semibold">{fmtBRL(summary.totalAvailable)}</strong>
           </span>
+          <span aria-hidden="true">·</span>
           <span>
-            Investido:{' '}
-            <strong className="text-violet-500 dark:text-violet-400 tabular-nums">
-              {fmtBRL(summary.totalInvested)}
-            </strong>
+            Inv. <strong className="text-violet-500 dark:text-violet-400 tabular-nums font-semibold">{fmtBRL(summary.totalInvested)}</strong>
           </span>
         </div>
+      )}
+      {Math.abs(summary.unallocatedBalance) >= 0.01 && (
+        <p className={`mt-1.5 text-[10px] tabular-nums ${mutedText}`}>
+          Sem conta vinculada: {fmtBRL(summary.unallocatedBalance)} (lançamentos anteriores)
+        </p>
       )}
     </div>
   );

@@ -12,6 +12,7 @@ import {
   Gift,
   ChevronLeft,
   ChevronRight,
+  ChevronDown,
   Search,
   X,
   Check,
@@ -475,23 +476,120 @@ function getFortnightBounds(ym: string, half: 1 | 2): { start: string; end: stri
   return { start: `${ym}-16`, end: `${ym}-${lastDay}` };
 }
 
-function getSuggestedBiweeklyDate(
+/** Computes Easter Sunday (YYYY-MM-DD) using the Anonymous Gregorian algorithm. */
+function getEasterDateYmd(year: number): string {
+  const a = year % 19;
+  const b = Math.floor(year / 100);
+  const c = year % 100;
+  const d = Math.floor(b / 4);
+  const e = b % 4;
+  const f = Math.floor((b + 8) / 25);
+  const g = Math.floor((b - f + 1) / 3);
+  const h = (19 * a + b - d - g + 15) % 30;
+  const i = Math.floor(c / 4);
+  const k = c % 4;
+  const l = (32 + 2 * e + 2 * i - h - k) % 7;
+  const m = Math.floor((a + 11 * h + 22 * l) / 451);
+  const month = Math.floor((h + l - 7 * m + 114) / 31);
+  const day = ((h + l - 7 * m + 114) % 31) + 1;
+  return `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+}
+
+/** Returns Brazilian national holiday name for a YYYY-MM-DD date, or null if not a holiday. */
+function getBrazilianNationalHoliday(ymd: string): string | null {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd);
+  if (!m) return null;
+  const year = Number(m[1]);
+  const md = `${m[2]}-${m[3]}`;
+
+  const fixedHolidays: Record<string, string> = {
+    '01-01': 'Confraternização Universal',
+    '04-21': 'Tiradentes',
+    '05-01': 'Dia do Trabalho',
+    '09-07': 'Independência do Brasil',
+    '10-12': 'Nossa Senhora Aparecida',
+    '11-02': 'Finados',
+    '11-15': 'Proclamação da República',
+    '11-20': 'Consciência Negra',
+    '12-25': 'Natal',
+  };
+  if (fixedHolidays[md]) return fixedHolidays[md];
+
+  const easter = getEasterDateYmd(year);
+  if (ymd === addDaysYmd(easter, -48)) return 'Carnaval';
+  if (ymd === addDaysYmd(easter, -47)) return 'Carnaval';
+  if (ymd === addDaysYmd(easter, -2)) return 'Sexta-feira Santa';
+  if (ymd === addDaysYmd(easter, 60)) return 'Corpus Christi';
+
+  return null;
+}
+
+/**
+ * If a target date falls on a Sunday or Brazilian national holiday,
+ * shifts forward day by day to the next valid date.
+ */
+function adjustPaydayForHolidayOrSunday(ymd: string): {
+  date: string;
+  originalDate: string;
+  wasAdjusted: boolean;
+  reason?: string;
+} {
+  let curr = ymd;
+  const reasons = new Set<string>();
+  let safety = 0;
+
+  while (safety < 14) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(curr);
+    if (!m) break;
+    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), 12, 0, 0);
+    const isSunday = d.getDay() === 0;
+    const holidayName = getBrazilianNationalHoliday(curr);
+
+    if (isSunday || holidayName) {
+      if (holidayName) reasons.add(holidayName);
+      if (isSunday) reasons.add('domingo');
+      curr = addDaysYmd(curr, 1);
+      safety += 1;
+    } else {
+      break;
+    }
+  }
+
+  return {
+    date: curr,
+    originalDate: ymd,
+    wasAdjusted: curr !== ymd,
+    reason: reasons.size > 0 ? Array.from(reasons).join(' / ') : undefined,
+  };
+}
+
+function getPaydayShortcutInfo(
   routeYmd: string,
-  scheme: 'plus7' | 'plus15' | 'day10' | 'day20'
-): string {
+  targetDay: 10 | 25
+): { date: string; originalDate: string; wasAdjusted: boolean; reason?: string } {
   const base = /^\d{4}-\d{2}-\d{2}$/.test(routeYmd) ? routeYmd : getLocalTodayYmd();
-  if (scheme === 'plus7') {
-    return addDaysYmd(base, 7);
-  }
-  if (scheme === 'plus15') {
-    return addDaysYmd(base, 15);
-  }
   const ym = base.slice(0, 7);
   const day = Number(base.slice(8, 10)) || 1;
+  const targetStr = String(targetDay).padStart(2, '0');
+  const rawDate = day < targetDay ? `${ym}-${targetStr}` : `${shiftMonthYm(ym, 1)}-${targetStr}`;
+  return adjustPaydayForHolidayOrSunday(rawDate);
+}
+
+function getSuggestedBiweeklyDate(
+  routeYmd: string,
+  scheme: 'day10' | 'day25' | 'next10or25'
+): string {
+  const base = /^\d{4}-\d{2}-\d{2}$/.test(routeYmd) ? routeYmd : getLocalTodayYmd();
   if (scheme === 'day10') {
-    return day < 10 ? `${ym}-10` : `${shiftMonthYm(ym, 1)}-10`;
+    return getPaydayShortcutInfo(base, 10).date;
   }
-  return day < 20 ? `${ym}-20` : `${shiftMonthYm(ym, 1)}-20`;
+  if (scheme === 'day25') {
+    return getPaydayShortcutInfo(base, 25).date;
+  }
+  const day = Number(base.slice(8, 10)) || 1;
+  if (day < 10) return getPaydayShortcutInfo(base, 10).date;
+  if (day < 25) return getPaydayShortcutInfo(base, 25).date;
+  return getPaydayShortcutInfo(base, 10).date;
 }
 
 function formatShortBr(ymd: string): string {
@@ -619,9 +717,14 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
   const [bonusReason, setBonusReason] = useState<string>('');
   const [notes, setNotes] = useState<string>('');
   const [paymentDate, setPaymentDate] = useState<string>(() =>
-    getSuggestedBiweeklyDate(getLocalTodayYmd(), 'plus15')
+    getSuggestedBiweeklyDate(getLocalTodayYmd(), 'next10or25')
   );
   const [paymentDateManual, setPaymentDateManual] = useState<boolean>(false);
+  const [expandedCarriers, setExpandedCarriers] = useState<Record<FlexCarrierKey, boolean>>({
+    jtExpress: false,
+    anjun: false,
+    imile: false,
+  });
   const [routeKmStr, setRouteKmStr] = useState<string>('');
   const [showKmCalcModal, setShowKmCalcModal] = useState<boolean>(false);
   const [formError, setFormError] = useState<string>('');
@@ -721,9 +824,10 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
       setBonusReason(initialItem.bonusReason || '');
       setNotes(initialItem.notes || '');
       setPaymentDate(
-        initialItem.paymentDate || getSuggestedBiweeklyDate(baseDate, 'plus15')
+        initialItem.paymentDate || getSuggestedBiweeklyDate(baseDate, 'next10or25')
       );
       setPaymentDateManual(Boolean(initialItem.paymentDate));
+      setExpandedCarriers({ jtExpress: false, anjun: false, imile: false });
       setRouteKmStr(initialItem.routeKm && initialItem.routeKm > 0 ? String(initialItem.routeKm) : '');
       setFormError('');
       return;
@@ -748,8 +852,9 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
       setBonusValueStr(duplicateFrom.bonusValue ? String(duplicateFrom.bonusValue) : '');
       setBonusReason(duplicateFrom.bonusReason || '');
       setNotes(duplicateFrom.notes || '');
-      setPaymentDate(getSuggestedBiweeklyDate(todayYmd, 'plus15'));
+      setPaymentDate(getSuggestedBiweeklyDate(todayYmd, 'next10or25'));
       setPaymentDateManual(false);
+      setExpandedCarriers({ jtExpress: false, anjun: false, imile: false });
       setRouteKmStr('');
       setFormError('');
       return;
@@ -774,8 +879,9 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
     setBonusValueStr('');
     setBonusReason('');
     setNotes('');
-    setPaymentDate(getSuggestedBiweeklyDate(todayYmd, 'plus15'));
+    setPaymentDate(getSuggestedBiweeklyDate(todayYmd, 'next10or25'));
     setPaymentDateManual(false);
+    setExpandedCarriers({ jtExpress: false, anjun: false, imile: false });
     setRouteKmStr('');
     setFormError('');
   }, [isOpen, initialItem, duplicateFrom]);
@@ -1473,7 +1579,7 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
                   const nextDate = e.target.value;
                   setFormDate(nextDate);
                   if (!paymentDateManual && nextDate) {
-                    setPaymentDate(getSuggestedBiweeklyDate(nextDate, 'plus15'));
+                    setPaymentDate(getSuggestedBiweeklyDate(nextDate, 'next10or25'));
                   }
                 }}
                 required
@@ -1685,29 +1791,30 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
               </span>
             </div>
 
-            {/* Contagem separada por Empresa (J&T Express, Anjun, IMilLe) */}
-            <div className={`rounded-xl p-3 border ${dividerBorder} flex flex-col gap-2.5`}>
+            {/* Contagem separada por Empresa (J&T Express, Anjun, iMile) — recolhida por padrão */}
+            <div className={`rounded-xl p-3 border ${isDark ? 'border-white/[0.08] bg-white/[0.015]' : 'border-slate-200/80 bg-slate-50/40'} flex flex-col gap-2`}>
               <div className="flex items-center justify-between gap-2 flex-wrap">
                 <div>
-                  <span className={`text-[11px] font-black uppercase tracking-wider ${mutedText}`}>
-                    Pacotes por Empresa
+                  <span className={`text-[11px] font-semibold tracking-tight ${mutedText}`}>
+                    Pacotes por empresa
                   </span>
                   <div className={`text-[10px] ${mutedText}`}>
-                    Carregados, entregues e sem sucesso separados de cada empresa
+                    Toque em uma empresa para expandir e preencher
                   </div>
                 </div>
                 {(formCompanyBreakdownSum > 0 || anyCompanyHasDeliveredInput || anyCompanyHasFailedInput) && (
-                  <span className="text-[11px] font-bold tabular-nums text-[#FF6A1A]">
-                    Soma: {formCompanyBreakdownSum} carreg. · {formCompanyDeliveredSum} entr. · {formCompanyFailedSum} s/ suc.
+                  <span className="text-[11px] font-semibold tabular-nums text-[#FF6A1A]">
+                    {formCompanyBreakdownSum} carreg. · {formCompanyDeliveredSum} entr. · {formCompanyFailedSum} s/ suc.
                     {formCompanyTransferredOutSum > 0 ? ` · ${formCompanyTransferredOutSum} transf.` : ''}
                   </span>
                 )}
               </div>
 
-              <div className="flex flex-col gap-2.5">
+              <div className="flex flex-col gap-1.5">
                 {FLEX_CARRIERS.map(carrier => {
                   const draft = companyDrafts[carrier.key];
                   const nums = formCompanyNums[carrier.key];
+                  const isExpanded = Boolean(expandedCarriers[carrier.key]);
                   const hasActive =
                     nums.loaded > 0 ||
                     nums.delivered > 0 ||
@@ -1725,139 +1832,173 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
                   return (
                     <div
                       key={carrier.key}
-                      className={`rounded-xl p-3 border flex flex-col gap-2.5 transition-colors ${
-                        hasActive ? carrier.accentBorder : dividerBorder
+                      className={`rounded-xl border overflow-hidden transition-colors ${
+                        hasActive
+                          ? carrier.accentBorder
+                          : isDark
+                          ? 'border-white/[0.08] bg-white/[0.02]'
+                          : 'border-slate-200/80 bg-white'
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-2.5 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedCarriers(prev => ({
+                            ...prev,
+                            [carrier.key]: !prev[carrier.key],
+                          }))
+                        }
+                        aria-expanded={isExpanded}
+                        className={`w-full px-3 py-2.5 flex items-center justify-between gap-2 text-left cursor-pointer transition-colors ${
+                          isDark ? 'hover:bg-white/[0.03]' : 'hover:bg-slate-50/80'
+                        }`}
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
                           <FlexCarrierLogo company={carrier.key} size="md" />
-                          <div className="min-w-0">
-                            <div className={`text-xs sm:text-sm font-black truncate ${hasActive ? carrier.accentText : ''}`}>
+                          <div className="min-w-0 flex-1">
+                            <div className={`text-xs sm:text-[13px] font-semibold truncate ${hasActive ? carrier.accentText : ''}`}>
                               {carrier.label}
                             </div>
-                            {nums.transferredIn > 0 && (
-                              <div className="text-[10px] font-bold text-sky-400 tabular-nums">
-                                +{nums.transferredIn} recebidos por transferência
-                              </div>
-                            )}
+                            <div className={`text-[10px] truncate tabular-nums mt-0.5 ${mutedText}`}>
+                              {hasActive ? (
+                                <>
+                                  {nums.loaded} carreg. · {nums.delivered} entr.
+                                  {nums.failed > 0 ? ` · ${nums.failed} s/ suc.` : ''}
+                                  {nums.transferredOut > 0 ? ` · ${nums.transferredOut} transf.` : ''}
+                                  {nums.transferredIn > 0 ? ` · +${nums.transferredIn} rec.` : ''}
+                                </>
+                              ) : (
+                                'Toque para preencher'
+                              )}
+                            </div>
                           </div>
                         </div>
 
                         <div className="flex items-center gap-2 shrink-0 tabular-nums">
                           {nums.discountAmount > 0 && (
-                            <span className="text-[11px] font-bold text-rose-400">
+                            <span className="text-[11px] font-semibold text-rose-500 dark:text-rose-400">
                               -{fmtMoney(nums.discountAmount)}
                             </span>
                           )}
                           {coDenom > 0 && (
-                            <span className="text-[11px] font-bold text-emerald-400">
-                              {coPct.toFixed(0)}% entr.
+                            <span className="text-[11px] font-semibold text-emerald-600 dark:text-emerald-400">
+                              {coPct.toFixed(0)}%
                             </span>
                           )}
+                          <span
+                            className={`w-6 h-6 rounded-lg border flex items-center justify-center transition-transform ${
+                              isDark ? 'border-white/[0.1] bg-white/[0.03]' : 'border-slate-200 bg-slate-50'
+                            } ${isExpanded ? 'rotate-180' : ''}`}
+                          >
+                            <ChevronDown className={`w-3.5 h-3.5 ${mutedText}`} />
+                          </span>
                         </div>
-                      </div>
+                      </button>
 
-                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                        <div>
-                          <label className={`block text-[10px] font-bold mb-1 ${mutedText}`}>
-                            Carregados
-                          </label>
-                          <input
-                            type="text"
-                            inputMode="numeric"
-                            value={draft.loaded}
-                            onChange={e =>
-                              handleCompanyFieldChange(carrier.key, 'loaded', e.target.value)
-                            }
-                            placeholder="0"
-                            className={`w-full min-h-[38px] px-2.5 py-1 rounded-lg text-sm font-black tabular-nums outline-none ${inputSurface}`}
-                          />
-                        </div>
+                      {isExpanded && (
+                        <div className={`px-3 pb-3 pt-2.5 border-t ${isDark ? 'border-white/[0.06]' : 'border-slate-200/70'} flex flex-col gap-2.5`}>
+                          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                            <div>
+                              <label className={`block text-[10px] font-semibold mb-1 ${mutedText}`}>
+                                Carregados
+                              </label>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                value={draft.loaded}
+                                onChange={e =>
+                                  handleCompanyFieldChange(carrier.key, 'loaded', e.target.value)
+                                }
+                                placeholder="0"
+                                className={`w-full min-h-[38px] px-2.5 py-1 rounded-lg text-sm font-bold tabular-nums outline-none ${inputSurface}`}
+                              />
+                            </div>
 
-                        <div>
-                          <label className="block text-[10px] font-bold mb-1 text-emerald-400">
-                            Entregues
-                          </label>
-                          <input
-                            type="text"
-                            inputMode="numeric"
-                            value={draft.delivered}
-                            onChange={e =>
-                              handleCompanyFieldChange(carrier.key, 'delivered', e.target.value)
-                            }
-                            placeholder="0"
-                            className={`w-full min-h-[38px] px-2.5 py-1 rounded-lg text-sm font-black tabular-nums outline-none ${inputSurface}`}
-                          />
-                        </div>
+                            <div>
+                              <label className="block text-[10px] font-semibold mb-1 text-emerald-600 dark:text-emerald-400">
+                                Entregues
+                              </label>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                value={draft.delivered}
+                                onChange={e =>
+                                  handleCompanyFieldChange(carrier.key, 'delivered', e.target.value)
+                                }
+                                placeholder="0"
+                                className={`w-full min-h-[38px] px-2.5 py-1 rounded-lg text-sm font-bold tabular-nums outline-none ${inputSurface}`}
+                              />
+                            </div>
 
-                        <div>
-                          <label className="block text-[10px] font-bold mb-1 text-rose-400">
-                            Sem Sucesso
-                          </label>
-                          <input
-                            type="text"
-                            inputMode="numeric"
-                            value={draft.failed}
-                            onChange={e =>
-                              handleCompanyFieldChange(carrier.key, 'failed', e.target.value)
-                            }
-                            placeholder="0"
-                            className={`w-full min-h-[38px] px-2.5 py-1 rounded-lg text-sm font-black tabular-nums outline-none ${inputSurface}`}
-                          />
-                        </div>
+                            <div>
+                              <label className="block text-[10px] font-semibold mb-1 text-rose-600 dark:text-rose-400">
+                                Sem Sucesso
+                              </label>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                value={draft.failed}
+                                onChange={e =>
+                                  handleCompanyFieldChange(carrier.key, 'failed', e.target.value)
+                                }
+                                placeholder="0"
+                                className={`w-full min-h-[38px] px-2.5 py-1 rounded-lg text-sm font-bold tabular-nums outline-none ${inputSurface}`}
+                              />
+                            </div>
 
-                        <div>
-                          <label className="block text-[10px] font-bold mb-1 text-sky-400">
-                            Transferidos
-                          </label>
-                          <input
-                            type="text"
-                            inputMode="numeric"
-                            value={draft.transferredOut}
-                            onChange={e =>
-                              handleCompanyFieldChange(carrier.key, 'transferredOut', e.target.value)
-                            }
-                            placeholder="0"
-                            className={`w-full min-h-[38px] px-2.5 py-1 rounded-lg text-sm font-black tabular-nums outline-none ${inputSurface}`}
-                          />
-                        </div>
-                      </div>
+                            <div>
+                              <label className="block text-[10px] font-semibold mb-1 text-sky-600 dark:text-sky-400">
+                                Transferidos
+                              </label>
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                value={draft.transferredOut}
+                                onChange={e =>
+                                  handleCompanyFieldChange(carrier.key, 'transferredOut', e.target.value)
+                                }
+                                placeholder="0"
+                                className={`w-full min-h-[38px] px-2.5 py-1 rounded-lg text-sm font-bold tabular-nums outline-none ${inputSurface}`}
+                              />
+                            </div>
+                          </div>
 
-                      {/* Desconto e observação do desconto por empresa */}
-                      <div className={`grid grid-cols-1 sm:grid-cols-[145px_1fr] gap-2 pt-2 border-t ${dividerBorder}`}>
-                        <div>
-                          <label className="block text-[10px] font-bold mb-1 text-rose-400">
-                            Desconto (R$)
-                          </label>
-                          <div className="relative">
-                            <span className={`absolute left-2.5 top-1/2 -translate-y-1/2 text-[11px] font-bold ${mutedText}`}>
-                              R$
-                            </span>
-                            <input
-                              type="text"
-                              inputMode="decimal"
-                              value={draft.discountAmount}
-                              onChange={e => handleCompanyDiscountChange(carrier.key, e.target.value)}
-                              placeholder="0,00"
-                              className={`w-full min-h-[38px] pl-8 pr-2.5 py-1 rounded-lg text-sm font-black tabular-nums outline-none ${inputSurface}`}
-                            />
+                          {/* Desconto e observação do desconto por empresa */}
+                          <div className={`grid grid-cols-1 sm:grid-cols-[145px_1fr] gap-2 pt-2 border-t ${isDark ? 'border-white/[0.06]' : 'border-slate-200/70'}`}>
+                            <div>
+                              <label className="block text-[10px] font-semibold mb-1 text-rose-600 dark:text-rose-400">
+                                Desconto (R$)
+                              </label>
+                              <div className="relative">
+                                <span className={`absolute left-2.5 top-1/2 -translate-y-1/2 text-[11px] font-semibold ${mutedText}`}>
+                                  R$
+                                </span>
+                                <input
+                                  type="text"
+                                  inputMode="decimal"
+                                  value={draft.discountAmount}
+                                  onChange={e => handleCompanyDiscountChange(carrier.key, e.target.value)}
+                                  placeholder="0,00"
+                                  className={`w-full min-h-[38px] pl-8 pr-2.5 py-1 rounded-lg text-sm font-bold tabular-nums outline-none ${inputSurface}`}
+                                />
+                              </div>
+                            </div>
+
+                            <div>
+                              <label className={`block text-[10px] font-semibold mb-1 ${mutedText}`}>
+                                Obs. do Desconto ({carrier.shortLabel})
+                              </label>
+                              <input
+                                type="text"
+                                value={draft.discountNote}
+                                onChange={e => handleCompanyDiscountNoteChange(carrier.key, e.target.value)}
+                                placeholder="Ex: Perda de pacote, avaria..."
+                                className={`w-full min-h-[38px] px-2.5 py-1 rounded-lg text-xs outline-none ${inputSurface}`}
+                              />
+                            </div>
                           </div>
                         </div>
-
-                        <div>
-                          <label className={`block text-[10px] font-bold mb-1 ${mutedText}`}>
-                            Obs. do Desconto ({carrier.shortLabel})
-                          </label>
-                          <input
-                            type="text"
-                            value={draft.discountNote}
-                            onChange={e => handleCompanyDiscountNoteChange(carrier.key, e.target.value)}
-                            placeholder="Ex: Perda de pacote, avaria..."
-                            className={`w-full min-h-[38px] px-2.5 py-1 rounded-lg text-xs outline-none ${inputSurface}`}
-                          />
-                        </div>
-                      </div>
+                      )}
                     </div>
                   );
                 })}
@@ -2177,25 +2318,29 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
           </div>
 
           {/* Modo de Recebimento: Somente Pagamento Futuro */}
-          <div className="rounded-2xl p-3.5 sm:p-4 border border-sky-500/50 flex flex-col gap-3">
+          <div
+            className={`rounded-xl p-3.5 border flex flex-col gap-3 ${
+              isDark ? 'border-sky-500/25 bg-sky-500/[0.04]' : 'border-sky-200/80 bg-sky-50/50'
+            }`}
+          >
             <div className="flex items-center justify-between gap-2 flex-wrap">
               <div className="flex items-center gap-2">
-                <Clock className="w-4 h-4 shrink-0 text-sky-400" />
+                <Clock className="w-4 h-4 shrink-0 text-sky-500 dark:text-sky-400" />
                 <div>
-                  <div className="text-xs font-black uppercase tracking-wider">
-                    Modo de Recebimento · Pagamento Futuro
+                  <div className="text-xs font-semibold tracking-tight">
+                    Modo de recebimento · Pagamento futuro
                   </div>
                   <div className={`text-[11px] ${mutedText}`}>
-                    Recebimento programado (quinzenal ou semanal) em Lançamentos Futuros
+                    Dias 10 e 25 (domingo ou feriado nacional passa para o dia seguinte)
                   </div>
                 </div>
               </div>
             </div>
 
-            <div className={`flex flex-col gap-2.5 pt-2.5 border-t ${dividerBorder}`}>
+            <div className={`flex flex-col gap-2.5 pt-2.5 border-t ${isDark ? 'border-white/[0.08]' : 'border-sky-200/70'}`}>
               <div>
-                <label className="block text-xs font-bold mb-1.5 text-sky-400">
-                  Data Prevista de Recebimento
+                <label className="block text-[11px] font-semibold mb-1.5 text-sky-600 dark:text-sky-400">
+                  Data prevista de recebimento
                 </label>
                 <input
                   type="date"
@@ -2205,44 +2350,56 @@ export const PackageRouteModal: React.FC<PackageRouteModalProps> = ({
                     setPaymentDateManual(true);
                   }}
                   required
-                  className={`w-full min-h-[44px] px-3 py-2 rounded-xl text-sm font-bold outline-none ${inputSurface}`}
+                  className={`w-full min-h-[42px] px-3 py-2 rounded-xl text-sm font-semibold outline-none ${inputSurface}`}
                 />
               </div>
 
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <span className={`text-[11px] font-semibold ${mutedText}`}>Atalhos quinzenais:</span>
-                {[
-                  { id: 'plus7' as const, label: '+7 dias' },
-                  { id: 'plus15' as const, label: '+15 dias' },
-                  { id: 'day10' as const, label: 'Dia 10' },
-                  { id: 'day20' as const, label: 'Dia 20' },
-                ].map(preset => {
-                  const targetYmd = getSuggestedBiweeklyDate(formDate, preset.id);
-                  const isSelected = paymentDate === targetYmd;
-                  return (
-                    <button
-                      key={preset.id}
-                      type="button"
-                      onClick={() => {
-                        setPaymentDate(targetYmd);
-                        setPaymentDateManual(true);
-                      }}
-                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer whitespace-nowrap tabular-nums ${
-                        isSelected
-                          ? 'border-sky-500 text-sky-400 bg-sky-500/10'
-                          : `${dividerBorder} ${mutedText} hover:border-sky-500/50`
-                      }`}
-                    >
-                      {preset.label} ({formatShortBr(targetYmd)})
-                    </button>
-                  );
-                })}
+              <div className="flex flex-col gap-1.5">
+                <span className={`text-[11px] font-medium ${mutedText}`}>Atalhos automáticos:</span>
+                <div className="grid grid-cols-2 gap-2">
+                  {([10, 25] as const).map(targetDay => {
+                    const info = getPaydayShortcutInfo(formDate, targetDay);
+                    const isSelected = paymentDate === info.date;
+                    return (
+                      <button
+                        key={targetDay}
+                        type="button"
+                        onClick={() => {
+                          setPaymentDate(info.date);
+                          setPaymentDateManual(true);
+                        }}
+                        className={`px-3 py-2 rounded-xl border text-left cursor-pointer transition-colors tabular-nums ${
+                          isSelected
+                            ? isDark
+                              ? 'border-sky-500/60 bg-sky-500/15 text-sky-300'
+                              : 'border-sky-500 bg-sky-100/80 text-sky-900'
+                            : isDark
+                            ? 'border-white/[0.1] bg-white/[0.025] text-slate-300 hover:border-sky-500/40'
+                            : 'border-slate-200 bg-white text-slate-700 hover:border-sky-400'
+                        }`}
+                      >
+                        <div className="text-xs font-semibold flex items-center justify-between gap-1">
+                          <span>Dia {targetDay}</span>
+                          <span>{formatShortBr(info.date)}</span>
+                        </div>
+                        <div className={`text-[10px] mt-0.5 truncate ${isSelected ? 'opacity-85' : mutedText}`}>
+                          {info.wasAdjusted
+                            ? `Ajustado (${info.reason})`
+                            : formatDatePt(info.date).split(' · ')[1] || 'Data útil'}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
               </div>
 
-              <div className="rounded-xl p-2.5 border border-sky-500/35 text-[11px] leading-relaxed text-sky-400">
-                Esta rota <strong>não entra no histórico atual nem nos ganhos atuais</strong>. Ela será salva em{' '}
-                <strong>Lançamentos Futuros (Faturamento Previsto)</strong> para{' '}
-                <strong className="tabular-nums">{paymentDate ? formatFullBr(paymentDate) : 'a data informada'}</strong>.
+              <div className={`rounded-lg px-2.5 py-2 border text-[11px] leading-relaxed ${
+                isDark
+                  ? 'border-sky-500/20 bg-sky-500/[0.05] text-sky-300'
+                  : 'border-sky-200 bg-white/80 text-sky-800'
+              }`}>
+                Esta rota entra em <strong>Lançamentos Futuros</strong> para{' '}
+                <strong className="tabular-nums">{paymentDate ? formatFullBr(paymentDate) : 'a data informada'}</strong> (não soma no histórico atual até o recebimento).
               </div>
             </div>
           </div>
@@ -3525,17 +3682,14 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
   const [editingItem, setEditingItem] = useState<PackageRouteEntry | null>(null);
   const [duplicateFromItem, setDuplicateFromItem] = useState<PackageRouteEntry | null>(null);
 
-  const surfaceCard = isDark
-    ? 'bg-transparent border border-neutral-800/80 text-slate-100'
-    : 'bg-transparent border border-slate-200/90 text-slate-900';
-  const surfaceSubtle = isDark
-    ? 'bg-transparent border border-neutral-800/60'
-    : 'bg-transparent border border-slate-200/80';
+  const subtleBorder = isDark ? 'border-white/[0.08]' : 'border-slate-200/80';
+  const tileBg = isDark ? 'bg-white/[0.025]' : 'bg-white shadow-[0_1px_2px_rgba(15,23,42,0.04)]';
+  const trackBg = isDark ? 'bg-white/[0.07]' : 'bg-slate-200/70';
   const mutedText = isDark ? 'text-slate-400' : 'text-slate-600';
-  const dividerBorder = isDark ? 'border-neutral-800/70' : 'border-slate-200';
+  const dividerBorder = isDark ? 'border-white/[0.08]' : 'border-slate-200/80';
   const inputSurface = isDark
-    ? 'bg-black border border-neutral-800 text-white focus:border-[#FF6A1A]'
-    : 'bg-white border border-slate-300 text-slate-900 focus:border-[#FF6A1A]';
+    ? 'bg-white/[0.03] border border-white/[0.1] text-white focus:border-[#FF6A1A]'
+    : 'bg-white border border-slate-200/90 text-slate-900 focus:border-[#FF6A1A]';
 
   const todayYmd = getLocalTodayYmd();
   const yesterdayYmd = addDaysYmd(todayYmd, -1);
@@ -3657,39 +3811,38 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
   };
 
   return (
-    <div className="flex flex-col gap-4 sm:gap-6">
-      {/* Header & Period Switcher */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl sm:text-2xl font-black tracking-tight flex items-center gap-2">
-            <Package className="w-6 h-6 text-[#FF6A1A] shrink-0" />
-            <span>Entregas Flex</span>
+    <div className="flex flex-col gap-3 sm:gap-4">
+      {/* Cabeçalho enxuto */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+        <div className="min-w-0">
+          <h1 className="text-lg sm:text-xl font-semibold tracking-tight leading-snug">
+            Entregas Flex
           </h1>
-          <p className={`text-xs sm:text-sm mt-0.5 ${mutedText}`}>
-            Registre entregas carregadas, concluídas, sem sucesso, valor por entrega, KM do dia e bônus de rota.
+          <p className={`text-[11px] sm:text-xs mt-0.5 leading-snug ${mutedText}`}>
+            {summary.routeCount === 0
+              ? 'Controle de pacotes carregados, entregues, bônus e recebimentos futuros.'
+              : `${summary.routeCount} ${summary.routeCount === 1 ? 'rota' : 'rotas'} · ${periodMode === 'month' ? formatMonthLabel(selectedMonth) : 'Todos os meses'}`}
           </p>
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
-          {/* Month / All filter */}
-          <div className={`flex items-center rounded-xl p-1 ${surfaceSubtle}`}>
+        <div className="flex items-center gap-1.5 flex-wrap">
+          {/* Seletor compacto de mês */}
+          <div className={`h-8 inline-flex items-center rounded-lg border px-0.5 ${subtleBorder} ${tileBg}`}>
             {periodMode === 'month' ? (
               <>
                 <button
                   type="button"
                   onClick={() => setSelectedMonth(prev => shiftMonthYm(prev, -1))}
                   aria-label="Mês anterior"
-                  className={`min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg cursor-pointer transition-colors ${
-                    isDark ? 'hover:bg-white/10 text-slate-300' : 'hover:bg-slate-100 text-slate-700'
-                  }`}
+                  className={`h-7 w-7 flex items-center justify-center rounded-md cursor-pointer transition-colors ${mutedText} hover:text-current`}
                 >
-                  <ChevronLeft className="w-4 h-4" />
+                  <ChevronLeft className="w-3.5 h-3.5" />
                 </button>
                 <button
                   type="button"
                   onClick={() => setPeriodMode('all')}
                   title="Clique para ver todos os meses"
-                  className="px-2.5 min-h-[38px] text-xs font-bold whitespace-nowrap cursor-pointer hover:text-[#FF6A1A] transition-colors"
+                  className="px-2 h-7 text-[11px] font-semibold whitespace-nowrap cursor-pointer hover:text-[#FF6A1A] transition-colors"
                 >
                   {formatMonthLabel(selectedMonth)}
                 </button>
@@ -3697,20 +3850,18 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
                   type="button"
                   onClick={() => setSelectedMonth(prev => shiftMonthYm(prev, 1))}
                   aria-label="Próximo mês"
-                  className={`min-h-[38px] min-w-[38px] flex items-center justify-center rounded-lg cursor-pointer transition-colors ${
-                    isDark ? 'hover:bg-white/10 text-slate-300' : 'hover:bg-slate-100 text-slate-700'
-                  }`}
+                  className={`h-7 w-7 flex items-center justify-center rounded-md cursor-pointer transition-colors ${mutedText} hover:text-current`}
                 >
-                  <ChevronRight className="w-4 h-4" />
+                  <ChevronRight className="w-3.5 h-3.5" />
                 </button>
               </>
             ) : (
               <button
                 type="button"
                 onClick={() => setPeriodMode('month')}
-                className="px-3 min-h-[38px] text-xs font-bold whitespace-nowrap cursor-pointer text-[#FF6A1A]"
+                className="px-2.5 h-7 text-[11px] font-semibold whitespace-nowrap cursor-pointer text-[#FF6A1A]"
               >
-                Todos os meses · Ver por mês
+                Todos os meses
               </button>
             )}
           </div>
@@ -3718,138 +3869,119 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
           <button
             type="button"
             onClick={() => setIsReportOpen(true)}
-            className={`min-h-[44px] px-4 py-2.5 rounded-xl border border-[#FF6A1A]/50 text-[#FF6A1A] hover:bg-[#FF6A1A]/10 text-xs sm:text-sm font-black flex items-center gap-2 whitespace-nowrap cursor-pointer transition-colors`}
+            className={`h-8 px-2.5 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer transition-colors ${subtleBorder} ${tileBg} ${mutedText} hover:text-current hover:border-[#FF6A1A]/40`}
           >
-            <FileText className="w-4 h-4 shrink-0" />
-            <span>Gerar Relatório</span>
+            <FileText className="w-3.5 h-3.5 shrink-0" />
+            <span>Relatório</span>
           </button>
 
           <button
             type="button"
             onClick={openCreateModal}
-            className="min-h-[44px] px-4 py-2.5 rounded-xl bg-[#FF6A1A] hover:bg-[#e85b10] text-white text-xs sm:text-sm font-black flex items-center gap-2 whitespace-nowrap cursor-pointer transition-colors shadow-sm"
+            className="h-8 px-3 rounded-lg bg-[#FF6A1A] hover:bg-[#e85b10] text-black text-[11px] font-semibold inline-flex items-center gap-1 whitespace-nowrap cursor-pointer transition-colors"
           >
-            <Plus className="w-4 h-4 shrink-0" />
-            <span>Registrar Rota</span>
+            <Plus className="w-3.5 h-3.5 stroke-[2.5] shrink-0" />
+            <span>Registrar</span>
           </button>
         </div>
       </div>
 
-      {/* KPI Strip */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-        <div className={`rounded-2xl p-4 flex flex-col justify-between gap-2 ${surfaceCard}`}>
-          <div className="flex items-center justify-between gap-2">
-            <span className={`text-xs font-bold uppercase tracking-wider ${mutedText}`}>Carregados</span>
-            <Package className="w-4 h-4 text-sky-400 shrink-0" />
+      {/* KPI Grid compacto 2x2 no celular / 4 colunas no desktop */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 sm:gap-2.5">
+        <div className={`rounded-xl border p-2.5 sm:p-3 min-w-0 ${subtleBorder} ${tileBg}`}>
+          <div className={`text-[11px] font-medium truncate ${mutedText}`}>
+            Carregados
           </div>
-          <div>
-            <div className="text-2xl sm:text-3xl font-black tabular-nums">
-              {summary.loaded.toLocaleString('pt-BR')}
-            </div>
-            <div className={`text-xs mt-0.5 tabular-nums ${mutedText}`}>
-              {summary.routeCount} {summary.routeCount === 1 ? 'rota registrada' : 'rotas registradas'}
-            </div>
+          <div className="mt-1 text-base sm:text-lg font-semibold tracking-tight tabular-nums truncate">
+            {summary.loaded.toLocaleString('pt-BR')}
+          </div>
+          <div className={`mt-0.5 text-[10px] sm:text-[11px] truncate tabular-nums ${mutedText}`}>
+            {summary.routeCount} {summary.routeCount === 1 ? 'rota' : 'rotas'}
           </div>
         </div>
 
-        <div className={`rounded-2xl p-4 flex flex-col justify-between gap-2 ${surfaceCard}`}>
-          <div className="flex items-center justify-between gap-2">
-            <span className={`text-xs font-bold uppercase tracking-wider ${mutedText}`}>Entregues</span>
-            <PackageCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+        <div className={`rounded-xl border p-2.5 sm:p-3 min-w-0 ${subtleBorder} ${tileBg}`}>
+          <div className={`text-[11px] font-medium truncate ${mutedText}`}>
+            Entregues
           </div>
-          <div>
-            <div className="text-2xl sm:text-3xl font-black text-emerald-400 tabular-nums">
-              {summary.delivered.toLocaleString('pt-BR')}
-            </div>
-            <div className={`text-xs mt-0.5 tabular-nums ${mutedText}`}>
-              Taxa de sucesso: <strong className={isDark ? 'text-slate-200' : 'text-slate-800'}>{summary.deliveryRatePct.toFixed(1)}%</strong>
-            </div>
+          <div className="mt-1 text-base sm:text-lg font-semibold tracking-tight tabular-nums truncate text-emerald-600 dark:text-emerald-400">
+            {summary.delivered.toLocaleString('pt-BR')}
+          </div>
+          <div className={`mt-0.5 text-[10px] sm:text-[11px] truncate tabular-nums ${mutedText}`}>
+            {summary.deliveryRatePct.toFixed(1)}% de sucesso
           </div>
         </div>
 
-        <div className={`rounded-2xl p-4 flex flex-col justify-between gap-2 ${surfaceCard}`}>
-          <div className="flex items-center justify-between gap-2">
-            <span className={`text-xs font-bold uppercase tracking-wider ${mutedText}`}>Sem Sucesso</span>
-            <PackageX className="w-4 h-4 text-rose-400 shrink-0" />
+        <div className={`rounded-xl border p-2.5 sm:p-3 min-w-0 ${subtleBorder} ${tileBg}`}>
+          <div className={`text-[11px] font-medium truncate ${mutedText}`}>
+            Sem sucesso
           </div>
-          <div>
-            <div className={`text-2xl sm:text-3xl font-black tabular-nums ${summary.failed > 0 ? 'text-rose-400' : ''}`}>
-              {summary.failed.toLocaleString('pt-BR')}
-            </div>
-            <div className={`text-xs mt-0.5 tabular-nums ${mutedText}`}>
-              {(100 - summary.deliveryRatePct).toFixed(1)}% de insucesso{summary.loaded === 0 ? '' : ' no carregamento'}
-            </div>
-            {summary.transferredOut > 0 && (
-              <div className="text-[11px] font-bold text-sky-400 tabular-nums mt-0.5">
-                Transferidos: {summary.transferredOut.toLocaleString('pt-BR')} pct
-              </div>
-            )}
+          <div className={`mt-1 text-base sm:text-lg font-semibold tracking-tight tabular-nums truncate ${summary.failed > 0 ? 'text-rose-600 dark:text-rose-400' : ''}`}>
+            {summary.failed.toLocaleString('pt-BR')}
+          </div>
+          <div className={`mt-0.5 text-[10px] sm:text-[11px] truncate tabular-nums ${mutedText}`}>
+            {(100 - summary.deliveryRatePct).toFixed(1)}%
+            {summary.transferredOut > 0 ? ` · ${summary.transferredOut} transf.` : ' insucesso'}
           </div>
         </div>
 
-        <div className={`rounded-2xl p-4 flex flex-col justify-between gap-2 ${surfaceCard}`}>
-          <div className="flex items-center justify-between gap-2">
-            <span className={`text-xs font-bold uppercase tracking-wider ${mutedText}`}>Total Ganho</span>
-            <TrendingUp className="w-4 h-4 text-[#FF6A1A] shrink-0" />
+        <div
+          className={`rounded-xl border p-2.5 sm:p-3 min-w-0 ${
+            isDark
+              ? 'bg-[#FF6A1A]/[0.06] border-[#FF6A1A]/20'
+              : 'bg-orange-50/70 border-orange-200/70'
+          }`}
+        >
+          <div className={`text-[11px] font-medium truncate ${mutedText}`}>
+            Total ganho
           </div>
-          <div>
-            <div className="text-2xl sm:text-3xl font-black text-[#FF6A1A] tabular-nums">
-              {fmtMoney(summary.grandTotal)}
-            </div>
-            <div className={`text-xs mt-0.5 tabular-nums truncate ${mutedText}`}>
-              Base {fmtMoney(summary.baseTotal)}
-              {summary.bonusTotal > 0 ? ` · Bônus ${fmtMoney(summary.bonusTotal)}` : ''}
-              {summary.discountTotal > 0 ? (
-                <span className="text-rose-400 font-semibold">
-                  {' '}
-                  · Desc. -{fmtMoney(summary.discountTotal)}
-                </span>
-              ) : null}
-            </div>
-            {summary.futurePendingTotal > 0 && (
-              <div className="text-[11px] font-bold text-sky-400 tabular-nums mt-0.5 truncate">
-                A receber futuro: {fmtMoney(summary.futurePendingTotal)}
-              </div>
-            )}
+          <div className="mt-1 text-base sm:text-lg font-semibold tracking-tight tabular-nums truncate text-[#FF6A1A]">
+            {fmtMoney(summary.grandTotal)}
+          </div>
+          <div className={`mt-0.5 text-[10px] sm:text-[11px] truncate tabular-nums ${mutedText}`}>
+            {summary.futurePendingTotal > 0
+              ? `Previsto ${fmtMoney(summary.futurePendingTotal)}`
+              : `Base ${fmtMoney(summary.baseTotal)}`}
+            {summary.discountTotal > 0 ? ` · -${fmtMoney(summary.discountTotal)}` : ''}
           </div>
         </div>
       </div>
 
-      {/* Bonus & Rate Insights Row (only shown if routes exist) */}
+      {/* Médias + Busca enxuta */}
       {routes.length > 0 && (
-        <div className={`rounded-2xl p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${surfaceCard}`}>
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+        <div className={`rounded-xl border p-2.5 sm:p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${subtleBorder} ${tileBg}`}>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px]">
             <span className={mutedText}>
-              Média por pacote entregue:{' '}
-              <strong className={`tabular-nums ${isDark ? 'text-white' : 'text-slate-900'}`}>
+              Média/pct{' '}
+              <strong className={`font-semibold tabular-nums ${isDark ? 'text-slate-100' : 'text-slate-900'}`}>
                 {fmtMoney(summary.avgRatePerDelivered)}
               </strong>
             </span>
             <span className={mutedText}>
-              Efetivo c/ bônus:{' '}
-              <strong className="tabular-nums text-emerald-400">
+              Efetivo{' '}
+              <strong className="font-semibold tabular-nums text-emerald-600 dark:text-emerald-400">
                 {fmtMoney(summary.avgTotalPerDelivered)}/pct
               </strong>
             </span>
             {summary.bonusTotal > 0 && (
               <span className={mutedText}>
-                Rotas com bônus:{' '}
-                <strong className="tabular-nums text-amber-400">
-                  {summary.bonusRoutesCount} ({fmtMoney(summary.bonusTotal)})
+                Bônus{' '}
+                <strong className="font-semibold tabular-nums text-amber-600 dark:text-amber-400">
+                  {fmtMoney(summary.bonusTotal)}
                 </strong>
               </span>
             )}
           </div>
 
-          <div className="flex items-center gap-2 flex-wrap">
-            <div className="relative flex-1 sm:flex-initial min-w-[180px]">
-              <Search className={`w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 ${mutedText}`} />
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <div className="relative flex-1 sm:flex-initial min-w-[160px]">
+              <Search className={`w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 ${mutedText}`} />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={e => setSearchQuery(e.target.value)}
-                placeholder="Buscar rota ou bônus..."
-                className={`w-full pl-8 pr-3 py-2 rounded-xl text-xs outline-none ${inputSurface}`}
+                placeholder="Buscar rota..."
+                className={`w-full h-8 pl-8 pr-2.5 rounded-lg text-[11px] outline-none ${inputSurface}`}
               />
             </div>
 
@@ -3857,9 +3989,9 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
               <select
                 value={routeFilter}
                 onChange={e => setRouteFilter(e.target.value)}
-                className={`px-3 py-2 rounded-xl text-xs font-semibold outline-none cursor-pointer ${inputSurface}`}
+                className={`h-8 px-2.5 rounded-lg text-[11px] font-medium outline-none cursor-pointer ${inputSurface}`}
               >
-                <option value="all">Todas as rotas</option>
+                <option value="all">Todas</option>
                 {availableRouteNames.map(name => (
                   <option key={name} value={name}>
                     {name}
@@ -3871,30 +4003,28 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
         </div>
       )}
 
-      {/* Routes List or Clean Empty State */}
+      {/* Lista de Rotas */}
       {filteredRoutes.length === 0 ? (
-        <div className={`rounded-2xl sm:rounded-3xl p-8 text-center flex flex-col items-center gap-3 ${surfaceCard}`}>
-          <div className="w-12 h-12 rounded-2xl border border-[#FF6A1A]/30 flex items-center justify-center text-[#FF6A1A]">
-            <Package className="w-6 h-6" />
-          </div>
-          <div className="max-w-md">
-            <h2 className="text-base font-black">
+        <div className={`rounded-xl border p-8 text-center flex flex-col items-center gap-2.5 ${subtleBorder} ${tileBg}`}>
+          <Package className={`w-8 h-8 opacity-60 ${mutedText}`} />
+          <div className="max-w-sm">
+            <h2 className="text-sm font-semibold">
               {routes.length === 0
                 ? 'Nenhuma entrega Flex registrada ainda'
-                : 'Nenhuma entrega encontrada neste filtro'}
+                : 'Nenhuma entrega encontrada neste período'}
             </h2>
-            <p className={`text-xs sm:text-sm mt-1 ${mutedText}`}>
-              Lance quantos pacotes carregou no dia (ex: 100), quantos entregou (ex: 90), quantos ficaram sem sucesso (ex: 10), defina o valor pago por pacote naquele dia e adicione bônus se houver.
+            <p className={`text-xs mt-1 ${mutedText}`}>
+              Registre pacotes carregados, entregues, sem sucesso, valor por pacote e bônus de rota.
             </p>
           </div>
           <div className="flex items-center gap-2 mt-1 flex-wrap justify-center">
             <button
               type="button"
               onClick={openCreateModal}
-              className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#FF6A1A] hover:bg-[#e85b10] text-white text-xs sm:text-sm font-black flex items-center gap-2 cursor-pointer whitespace-nowrap"
+              className="h-9 px-4 rounded-xl bg-[#FF6A1A] hover:bg-[#e85b10] text-black text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap"
             >
-              <Plus className="w-4 h-4" />
-              <span>Registrar Primeiro Dia</span>
+              <Plus className="w-3.5 h-3.5 stroke-[2.5]" />
+              <span>Registrar primeiro dia</span>
             </button>
             {periodMode === 'month' && routes.length > 0 && (
               <button
@@ -3904,7 +4034,7 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
                   setRouteFilter('all');
                   setSearchQuery('');
                 }}
-                className={`min-h-[44px] px-4 py-2.5 rounded-xl text-xs font-bold border cursor-pointer whitespace-nowrap ${dividerBorder}`}
+                className={`h-9 px-3.5 rounded-xl text-xs font-medium border cursor-pointer whitespace-nowrap ${subtleBorder} ${tileBg}`}
               >
                 Ver todos os meses ({routes.length})
               </button>
@@ -3912,7 +4042,7 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
           </div>
         </div>
       ) : (
-        <div className="flex flex-col gap-3">
+        <div className="flex flex-col gap-2.5">
           {filteredRoutes.map(item => {
             const loaded = Number(item.loadedPackages) || 0;
             const delivered = Number(item.deliveredPackages) || 0;
@@ -3932,12 +4062,16 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
             const isYesterdayRoute = item.date === yesterdayYmd;
 
             const dateBoxClass = isTodayRoute
-              ? 'border-[#FF6A1A]/70 bg-[#FF6A1A]/12 text-[#FF6A1A]'
+              ? isDark
+                ? 'border-[#FF6A1A]/35 bg-[#FF6A1A]/10 text-[#FF6A1A]'
+                : 'border-orange-300 bg-orange-50 text-[#FF6A1A]'
               : isYesterdayRoute
-              ? 'border-amber-500/50 bg-amber-500/10 text-amber-400'
+              ? isDark
+                ? 'border-amber-500/30 bg-amber-500/10 text-amber-400'
+                : 'border-amber-200 bg-amber-50 text-amber-700'
               : isDark
-              ? 'border-neutral-700/90 bg-neutral-900/75 text-slate-100'
-              : 'border-slate-300 bg-slate-100/90 text-slate-900';
+              ? 'border-white/[0.08] bg-white/[0.03] text-slate-200'
+              : 'border-slate-200/80 bg-slate-50 text-slate-800';
 
             const dateBoxTopLabel = isTodayRoute
               ? 'HOJE'
@@ -3948,71 +4082,49 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
             return (
               <div
                 key={item.id}
-                className={`rounded-2xl p-4 sm:p-5 flex flex-col gap-3.5 transition-colors ${surfaceCard} ${
-                  isTodayRoute ? (isDark ? 'border-[#FF6A1A]/45' : 'border-[#FF6A1A]/55') : ''
+                className={`rounded-xl border p-3 sm:p-3.5 flex flex-col gap-2.5 transition-colors ${tileBg} ${
+                  isTodayRoute
+                    ? isDark
+                      ? 'border-[#FF6A1A]/30'
+                      : 'border-orange-300/80'
+                    : subtleBorder
                 }`}
               >
-                {/* Top row: Visual Date Block + Route Details + Total */}
-                <div className="flex items-start justify-between gap-3">
-                  <div className="flex items-start gap-3 min-w-0 flex-1">
-                    {/* Bloco Visual da Data */}
+                {/* Linha superior: Data + Dados da rota + Valor */}
+                <div className="flex items-start justify-between gap-2.5">
+                  <div className="flex items-start gap-2.5 min-w-0 flex-1">
                     <div
-                      className={`w-14 sm:w-[60px] rounded-xl border px-1.5 py-2 flex flex-col items-center justify-center shrink-0 tabular-nums ${dateBoxClass}`}
+                      className={`w-12 rounded-lg border px-1 py-1.5 flex flex-col items-center justify-center shrink-0 tabular-nums ${dateBoxClass}`}
                     >
-                      <span className="text-[10px] font-black tracking-wider leading-none">
+                      <span className="text-[9px] font-semibold tracking-wider leading-none">
                         {dateBoxTopLabel}
                       </span>
-                      <span className="text-xl sm:text-2xl font-black leading-tight mt-0.5">
+                      <span className="text-base font-semibold leading-tight mt-0.5">
                         {dateMeta.dayNum}
                       </span>
-                      <span
-                        className={`text-[10px] font-bold leading-none mt-0.5 ${
-                          isTodayRoute
-                            ? 'text-[#FF6A1A]'
-                            : isYesterdayRoute
-                            ? 'text-amber-400/90'
-                            : mutedText
-                        }`}
-                      >
+                      <span className={`text-[9px] font-medium leading-none ${isTodayRoute ? 'text-[#FF6A1A]' : mutedText}`}>
                         {dateMeta.monthLabel}
                       </span>
                     </div>
 
                     <div className="min-w-0 flex-1">
-                      <div className="flex items-center gap-2 flex-wrap">
-                        <span className="text-sm sm:text-base font-black truncate">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-sm font-semibold truncate">
                           {item.routeName}
                         </span>
                         {item.routeKm && item.routeKm > 0 ? (
-                          <>
-                            <span className={`text-xs ${mutedText}`}>·</span>
-                            <span className="text-xs font-bold tabular-nums text-[#FF6A1A]">
-                              {item.routeKm.toLocaleString('pt-BR')} km
-                            </span>
-                          </>
+                          <span className="text-[11px] font-medium tabular-nums text-[#FF6A1A]">
+                            · {item.routeKm.toLocaleString('pt-BR')} km
+                          </span>
                         ) : null}
                       </div>
 
-                      {/* Linha destacada da data da rota */}
-                      <div
-                        className={`flex items-center gap-1.5 mt-1 text-xs font-bold tabular-nums ${
-                          isTodayRoute
-                            ? 'text-[#FF6A1A]'
-                            : isYesterdayRoute
-                            ? 'text-amber-400'
-                            : isDark
-                            ? 'text-slate-200'
-                            : 'text-slate-800'
-                        }`}
-                      >
-                        <Calendar className="w-3.5 h-3.5 shrink-0" />
-                        <span>
-                          {isTodayRoute
-                            ? `Hoje · ${dateMeta.weekDayFull}, ${dateMeta.fullBr}`
-                            : isYesterdayRoute
-                            ? `Ontem · ${dateMeta.weekDayFull}, ${dateMeta.fullBr}`
-                            : `${dateMeta.weekDayFull}, ${dateMeta.fullBr}`}
-                        </span>
+                      <div className={`text-[11px] mt-0.5 tabular-nums ${mutedText}`}>
+                        {isTodayRoute
+                          ? `Hoje · ${dateMeta.fullBr}`
+                          : isYesterdayRoute
+                          ? `Ontem · ${dateMeta.fullBr}`
+                          : `${dateMeta.weekDayFull}, ${dateMeta.fullBr}`}
                       </div>
 
                       {/* Status de Recebimento Futuro / Painel */}
@@ -4031,30 +4143,30 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
                               : daysUntilPay === 1
                               ? 'amanhã'
                               : daysUntilPay > 1
-                              ? `em ${daysUntilPay} dias`
-                              : 'data prevista passou';
+                              ? `em ${daysUntilPay}d`
+                              : 'vencido';
 
                           return (
-                            <div className="mt-1 flex items-center gap-1.5 flex-wrap text-xs tabular-nums">
+                            <div className="mt-1 flex items-center gap-1 text-[11px] tabular-nums">
                               {isRealized ? (
-                                <span className="font-semibold text-emerald-400">
+                                <span className="font-medium text-emerald-600 dark:text-emerald-400">
                                   Recebido em {formatFullBr(item.paymentDate)}
                                 </span>
                               ) : isCancelled ? (
-                                <span className={`font-semibold ${mutedText}`}>
-                                  Lançamento futuro anulado
+                                <span className={`font-medium line-through ${mutedText}`}>
+                                  Previsão anulada
                                 </span>
                               ) : (
                                 <span
-                                  className={`font-semibold flex items-center gap-1 ${
+                                  className={`font-medium inline-flex items-center gap-1 ${
                                     daysUntilPay < 0
-                                      ? 'text-rose-400'
+                                      ? 'text-rose-600 dark:text-rose-400'
                                       : daysUntilPay === 0
-                                      ? 'text-amber-400'
-                                      : 'text-sky-400'
+                                      ? 'text-amber-600 dark:text-amber-400'
+                                      : 'text-sky-600 dark:text-sky-400'
                                   }`}
                                 >
-                                  <Clock className="w-3.5 h-3.5 shrink-0" />
+                                  <Clock className="w-3 h-3 shrink-0" />
                                   <span>
                                     Receb. {formatFullBr(item.paymentDate)} · {countdownLabel}
                                   </span>
@@ -4065,20 +4177,17 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
                         })()
                       ) : (
                         item.linkedEntryId && (
-                          <div className="mt-1 text-xs font-semibold text-sky-400">
-                            Sincronizado no Painel
+                          <div className="mt-1 text-[11px] font-medium text-sky-600 dark:text-sky-400">
+                            Sincronizado no painel
                           </div>
                         )
                       )}
 
                       {item.hasBonus && item.bonusAmount > 0 && (
-                        <div className="flex items-center gap-1.5 text-xs text-amber-400 font-semibold mt-1">
-                          <Gift className="w-3.5 h-3.5 shrink-0" />
-                          <span className="tabular-nums">
+                        <div className="flex items-center gap-1 text-[11px] text-amber-600 dark:text-amber-400 font-medium mt-0.5 tabular-nums">
+                          <Gift className="w-3 h-3 shrink-0" />
+                          <span className="truncate">
                             Bônus {fmtMoney(item.bonusAmount)}
-                            {item.bonusType === 'per_package'
-                              ? ` (+${fmtMoney(item.bonusValue)}/pct)`
-                              : ' (fixo na rota)'}
                             {item.bonusReason ? ` · ${item.bonusReason}` : ''}
                           </span>
                         </div>
@@ -4087,170 +4196,124 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
                   </div>
 
                   <div className="text-right shrink-0">
-                    <div className="text-base sm:text-xl font-black text-[#FF6A1A] tabular-nums whitespace-nowrap">
+                    <div className="text-sm sm:text-base font-semibold text-[#FF6A1A] tabular-nums whitespace-nowrap">
                       {fmtMoney(item.totalAmount)}
                     </div>
                     <div className={`text-[11px] tabular-nums ${mutedText}`}>
                       {delivered} × {fmtMoney(item.ratePerPackage)}
                     </div>
                     {routeDiscount > 0 && (
-                      <div className="text-[11px] font-semibold text-rose-400 tabular-nums whitespace-nowrap">
+                      <div className="text-[10px] font-medium text-rose-600 dark:text-rose-400 tabular-nums whitespace-nowrap">
                         - {fmtMoney(routeDiscount)} desc.
                       </div>
                     )}
                   </div>
                 </div>
 
-                {/* Resumo por Empresa (J&T Express, Anjun, IMilLe) */}
+                {/* Resumo por empresa (compacto) */}
                 {showCompanyBreakdown && (
-                  <div className={`pt-3 border-t ${dividerBorder} flex flex-col gap-2`}>
-                    <div className={`text-[10px] font-bold uppercase tracking-wider ${mutedText}`}>
-                      Resumo por Empresa
-                    </div>
-                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                      {FLEX_CARRIERS.map(carrier => {
-                        const st = companyStatsNorm[carrier.key];
-                        const hasActivity =
-                          st.loaded > 0 ||
-                          st.delivered > 0 ||
-                          st.failed > 0 ||
-                          st.transferredOut > 0 ||
-                          st.transferredIn > 0 ||
-                          st.discountAmount > 0 ||
-                          Boolean(st.discountNote);
-                        const hasDetail =
-                          st.delivered > 0 ||
-                          st.failed > 0 ||
-                          st.transferredOut > 0 ||
-                          st.transferredIn > 0 ||
-                          st.discountAmount > 0 ||
-                          Boolean(st.discountNote);
-                        return (
-                          <div
-                            key={carrier.key}
-                            className={`rounded-xl px-2.5 py-2 border flex flex-col gap-1.5 min-w-0 ${
-                              hasActivity ? carrier.accentBorder : `${dividerBorder} opacity-50`
-                            }`}
-                          >
-                            <div className="flex items-center gap-2 min-w-0">
-                              <FlexCarrierLogo company={carrier.key} size="sm" />
-                              <div className="min-w-0 flex-1 flex items-center justify-between gap-1">
-                                <span className={`text-[11px] font-extrabold truncate ${hasActivity ? carrier.accentText : mutedText}`}>
-                                  {carrier.shortLabel}
-                                </span>
-                                <span className={`text-xs font-black tabular-nums shrink-0 ${hasActivity ? (isDark ? 'text-white' : 'text-slate-900') : mutedText}`}>
-                                  {st.loaded.toLocaleString('pt-BR')} carreg.
-                                </span>
-                              </div>
+                  <div className={`pt-2 border-t ${subtleBorder} grid grid-cols-1 sm:grid-cols-3 gap-1.5`}>
+                    {FLEX_CARRIERS.map(carrier => {
+                      const st = companyStatsNorm[carrier.key];
+                      const hasActivity =
+                        st.loaded > 0 ||
+                        st.delivered > 0 ||
+                        st.failed > 0 ||
+                        st.transferredOut > 0 ||
+                        st.transferredIn > 0 ||
+                        st.discountAmount > 0 ||
+                        Boolean(st.discountNote);
+                      if (!hasActivity) return null;
+                      return (
+                        <div
+                          key={carrier.key}
+                          className={`rounded-lg px-2 py-1.5 border flex items-center gap-2 min-w-0 ${subtleBorder} ${
+                            isDark ? 'bg-white/[0.02]' : 'bg-slate-50/70'
+                          }`}
+                        >
+                          <FlexCarrierLogo company={carrier.key} size="sm" />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center justify-between gap-1">
+                              <span className={`text-[10px] font-semibold truncate ${carrier.accentText}`}>
+                                {carrier.shortLabel}
+                              </span>
+                              <span className="text-[10px] font-semibold tabular-nums shrink-0">
+                                {st.loaded} pct
+                              </span>
                             </div>
-
-                            {hasDetail && (
-                              <div className={`flex flex-col gap-0.5 pl-9 ${mutedText}`}>
-                                {(st.delivered > 0 || st.failed > 0 || st.transferredOut > 0 || st.transferredIn > 0) && (
-                                  <div className="flex items-center flex-wrap gap-x-2.5 gap-y-0.5 text-[10px] font-bold tabular-nums">
-                                    <span className="text-emerald-400">
-                                      Entr: {st.delivered.toLocaleString('pt-BR')}
-                                    </span>
-                                    <span className={st.failed > 0 ? 'text-rose-400' : mutedText}>
-                                      S/ Suc: {st.failed.toLocaleString('pt-BR')}
-                                    </span>
-                                    {st.transferredOut > 0 && (
-                                      <span className="text-sky-400">
-                                        Transf: {st.transferredOut.toLocaleString('pt-BR')}
-                                      </span>
-                                    )}
-                                    {st.transferredIn > 0 && (
-                                      <span className="text-sky-400">
-                                        +{st.transferredIn.toLocaleString('pt-BR')} rec.
-                                      </span>
-                                    )}
-                                  </div>
-                                )}
-                                {(st.discountAmount > 0 || st.discountNote) && (
-                                  <div className="text-[10px] font-semibold text-rose-400 tabular-nums break-words">
-                                    {st.discountAmount > 0 ? `Desc: -${fmtMoney(st.discountAmount)}` : 'Obs. desc.'}
-                                    {st.discountNote ? ` · ${st.discountNote}` : ''}
-                                  </div>
-                                )}
-                              </div>
-                            )}
+                            <div className={`text-[10px] tabular-nums truncate ${mutedText}`}>
+                              <span className="text-emerald-600 dark:text-emerald-400">{st.delivered} entr</span>
+                              {st.failed > 0 && (
+                                <span className="text-rose-600 dark:text-rose-400"> · {st.failed} fal</span>
+                              )}
+                              {st.transferredOut > 0 && (
+                                <span className="text-sky-600 dark:text-sky-400"> · {st.transferredOut} trf</span>
+                              )}
+                              {st.discountAmount > 0 && (
+                                <span className="text-rose-600 dark:text-rose-400"> · -{fmtMoney(st.discountAmount)}</span>
+                              )}
+                            </div>
                           </div>
-                        );
-                      })}
-                    </div>
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
 
-                {/* Package Counts Row */}
+                {/* Contagens da rota */}
                 <div
                   className={`grid grid-cols-2 ${
                     hasTransferCounts ? 'sm:grid-cols-5' : 'sm:grid-cols-4'
-                  } gap-2.5 pt-3 border-t ${dividerBorder}`}
+                  } gap-2 pt-2 border-t ${subtleBorder}`}
                 >
                   <div>
-                    <div className={`text-[11px] font-semibold ${mutedText}`}>Carregados</div>
-                    <div className="text-sm sm:text-base font-black tabular-nums mt-0.5">
-                      {loaded.toLocaleString('pt-BR')} pct
+                    <div className={`text-[10px] font-medium ${mutedText}`}>Carregados</div>
+                    <div className="text-xs sm:text-[13px] font-semibold tabular-nums">
+                      {loaded.toLocaleString('pt-BR')}
+                      {transferredIn > 0 && (
+                        <span className="text-[10px] font-medium text-sky-600 dark:text-sky-400 ml-1">
+                          +{transferredIn}
+                        </span>
+                      )}
                     </div>
-                    {transferredIn > 0 && (
-                      <div className="text-[10px] font-bold text-sky-400 tabular-nums">
-                        +{transferredIn.toLocaleString('pt-BR')} recebidos
-                      </div>
-                    )}
                   </div>
 
                   <div>
-                    <div className={`text-[11px] font-semibold ${mutedText}`}>Entregues</div>
-                    <div className="text-sm sm:text-base font-black text-emerald-400 tabular-nums mt-0.5">
-                      {delivered.toLocaleString('pt-BR')} pct{' '}
-                      <span className={`text-xs font-semibold ${mutedText}`}>({pct.toFixed(0)}%)</span>
+                    <div className={`text-[10px] font-medium ${mutedText}`}>Entregues</div>
+                    <div className="text-xs sm:text-[13px] font-semibold text-emerald-600 dark:text-emerald-400 tabular-nums">
+                      {delivered.toLocaleString('pt-BR')}{' '}
+                      <span className={`text-[10px] font-normal ${mutedText}`}>({pct.toFixed(0)}%)</span>
                     </div>
-                    {loaded > 0 && delivered > loaded + transferredIn && (
-                      <div className="text-[10px] font-bold text-sky-400 tabular-nums">
-                        +{delivered - loaded - transferredIn} a mais
-                      </div>
-                    )}
                   </div>
 
                   <div>
-                    <div className={`text-[11px] font-semibold ${mutedText}`}>Sem Sucesso</div>
-                    <div
-                      className={`text-sm sm:text-base font-black tabular-nums mt-0.5 ${
-                        failed > 0 ? 'text-rose-400' : mutedText
-                      }`}
-                    >
-                      {failed.toLocaleString('pt-BR')} pct
+                    <div className={`text-[10px] font-medium ${mutedText}`}>Sem sucesso</div>
+                    <div className={`text-xs sm:text-[13px] font-semibold tabular-nums ${failed > 0 ? 'text-rose-600 dark:text-rose-400' : mutedText}`}>
+                      {failed.toLocaleString('pt-BR')}
                     </div>
                   </div>
 
                   {hasTransferCounts && (
                     <div>
-                      <div className={`text-[11px] font-semibold ${mutedText}`}>Transferidos</div>
-                      <div className="text-sm sm:text-base font-black text-sky-400 tabular-nums mt-0.5">
-                        {transferredOut > 0
-                          ? `${transferredOut.toLocaleString('pt-BR')} pct`
-                          : `+${transferredIn.toLocaleString('pt-BR')} rec.`}
+                      <div className={`text-[10px] font-medium ${mutedText}`}>Transferidos</div>
+                      <div className="text-xs sm:text-[13px] font-semibold text-sky-600 dark:text-sky-400 tabular-nums">
+                        {transferredOut > 0 ? transferredOut.toLocaleString('pt-BR') : `+${transferredIn}`}
                       </div>
-                      {transferredOut > 0 && transferredIn > 0 && (
-                        <div className="text-[10px] font-bold text-sky-400 tabular-nums">
-                          +{transferredIn.toLocaleString('pt-BR')} recebidos
-                        </div>
-                      )}
                     </div>
                   )}
 
                   <div className={hasTransferCounts ? 'col-span-2 sm:col-span-1' : ''}>
-                    <div className={`text-[11px] font-semibold ${mutedText}`}>Valor por Pacote</div>
-                    <div className="text-sm sm:text-base font-black tabular-nums mt-0.5">
+                    <div className={`text-[10px] font-medium ${mutedText}`}>Valor/pct</div>
+                    <div className="text-xs sm:text-[13px] font-semibold tabular-nums">
                       {fmtMoney(item.ratePerPackage)}
                     </div>
                   </div>
                 </div>
 
-                {/* Progress bar + Actions */}
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                {/* Barra de progresso fina + Ações */}
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pt-0.5">
                   <div className="flex-1 min-w-0">
-                    <div className={`h-1.5 w-full rounded-full overflow-hidden flex ${isDark ? 'bg-neutral-800' : 'bg-slate-200'}`}>
+                    <div className={`h-1.5 w-full rounded-full overflow-hidden flex ${trackBg}`}>
                       <div
                         className="h-full bg-emerald-500 transition-all duration-300"
                         style={{ width: `${Math.min(100, Math.max(0, pct))}%` }}
@@ -4265,52 +4328,48 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
                       )}
                     </div>
                     {item.notes && (
-                      <p className={`text-xs mt-1.5 truncate ${mutedText}`}>{item.notes}</p>
+                      <p className={`text-[11px] mt-1 truncate ${mutedText}`}>{item.notes}</p>
                     )}
                   </div>
 
-                  <div className="flex items-center gap-2 shrink-0 justify-end">
+                  <div className="flex items-center gap-1.5 shrink-0 justify-end">
                     <button
                       type="button"
                       onClick={() => openDuplicateModal(item)}
                       title="Repetir esta rota para hoje"
-                      className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${dividerBorder} ${
-                        isDark ? 'hover:border-slate-600 text-slate-300' : 'hover:border-slate-400 text-slate-700'
-                      }`}
+                      className={`h-7 px-2.5 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${subtleBorder} ${tileBg} ${mutedText} hover:text-current`}
                     >
-                      <Copy className="w-3.5 h-3.5" />
+                      <Copy className="w-3 h-3" />
                       <span>Repetir</span>
                     </button>
 
                     <button
                       type="button"
                       onClick={() => openEditModal(item)}
-                      className={`min-h-[38px] px-3 py-1.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${dividerBorder} ${
-                        isDark ? 'hover:border-[#FF6A1A] text-slate-200' : 'hover:border-[#FF6A1A] text-slate-800'
-                      }`}
+                      className={`h-7 px-2.5 rounded-lg border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer whitespace-nowrap transition-colors ${subtleBorder} ${tileBg} hover:border-[#FF6A1A]/50`}
                     >
-                      <Edit3 className="w-3.5 h-3.5 text-[#FF6A1A]" />
+                      <Edit3 className="w-3 h-3 text-[#FF6A1A]" />
                       <span>Editar</span>
                     </button>
 
                     {isConfirmingDelete ? (
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex items-center gap-1">
                         <button
                           type="button"
                           onClick={async () => {
                             await onDeleteRoute(item.id);
                             setConfirmDeleteId(null);
                           }}
-                          className="min-h-[38px] px-3 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-black cursor-pointer whitespace-nowrap"
+                          className="h-7 px-2.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[11px] font-semibold cursor-pointer whitespace-nowrap"
                         >
                           Confirmar
                         </button>
                         <button
                           type="button"
                           onClick={() => setConfirmDeleteId(null)}
-                          className={`min-h-[38px] px-2.5 py-1.5 rounded-xl border text-xs font-bold cursor-pointer ${dividerBorder}`}
+                          className={`h-7 px-2 rounded-lg border text-[11px] font-medium cursor-pointer ${subtleBorder} ${tileBg}`}
                         >
-                          Cancelar
+                          Não
                         </button>
                       </div>
                     ) : (
@@ -4318,9 +4377,9 @@ export const PacotesScreen: React.FC<PacotesScreenProps> = ({
                         type="button"
                         onClick={() => setConfirmDeleteId(item.id)}
                         aria-label="Excluir rota"
-                        className={`min-h-[38px] min-w-[38px] px-2.5 py-1.5 rounded-xl border flex items-center justify-center cursor-pointer transition-colors ${dividerBorder} text-rose-400 hover:border-rose-500/60`}
+                        className={`h-7 w-7 rounded-lg border flex items-center justify-center cursor-pointer transition-colors ${subtleBorder} ${tileBg} text-rose-500 hover:border-rose-500/40`}
                       >
-                        <Trash2 className="w-3.5 h-3.5" />
+                        <Trash2 className="w-3 h-3" />
                       </button>
                     )}
                   </div>
